@@ -7,6 +7,8 @@ import time
 from geopy.geocoders import Nominatim
 
 from config import (
+    ENGLAND_SCHOOLS_FILE,
+    ENGLAND_GEOCODED_FILE,
     LONDON_SCHOOLS_FILE,
     GEOCODED_FILE,
     NOMINATIM_USER_AGENT,
@@ -72,13 +74,12 @@ def geocode_schools(schools):
         if name in KNOWN_POSTCODES:
             known_pc, known_borough = KNOWN_POSTCODES[name]
             queries = [
-                f"{known_pc}, London, UK",
-                f"{name}, London, UK",
+                f"{known_pc}, {location}, UK",
+                f"{name}, {location}, UK",
                 f"{name}, UK",
             ]
         else:
             queries = [
-                f"{name}, London, UK",
                 f"{name}, {location}, UK",
                 f"{name}, UK",
             ]
@@ -136,27 +137,42 @@ def geocode_schools(schools):
 
 
 def main():
-    print(f"Loading {LONDON_SCHOOLS_FILE}...")
-    schools = json.loads(LONDON_SCHOOLS_FILE.read_text(encoding="utf-8"))
+    import sys
+    all_england = "--all" in sys.argv
+
+    if all_england:
+        input_file = ENGLAND_SCHOOLS_FILE
+        output_file = ENGLAND_GEOCODED_FILE
+    else:
+        input_file = LONDON_SCHOOLS_FILE
+        output_file = GEOCODED_FILE
+
+    print(f"Loading {input_file}...")
+    schools = json.loads(input_file.read_text(encoding="utf-8"))
     print(f"Geocoding {len(schools)} schools (≈{len(schools) * GEOCODE_DELAY_SECONDS:.0f}s)...\n")
+
+    # Carry forward already-geocoded data from existing output file
+    if output_file.exists():
+        existing = json.loads(output_file.read_text(encoding="utf-8"))
+        existing_by_name = {s["name"]: s for s in existing}
+        for s in schools:
+            prev = existing_by_name.get(s["name"])
+            if prev and prev.get("lat") and prev.get("lon"):
+                s.update({k: prev[k] for k in ("lat", "lon", "postcode", "borough", "postcode_district") if k in prev})
 
     schools = geocode_schools(schools)
 
-    GEOCODED_FILE.write_text(
+    output_file.write_text(
         json.dumps(schools, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print(f"\nWrote {GEOCODED_FILE}")
+    print(f"\nWrote {output_file}")
 
-    # Verification: check lat/lon within London bounds
-    out_of_bounds = []
-    for s in schools:
-        if s["lat"] and s["lon"]:
-            if not (51.2 <= s["lat"] <= 51.8 and -0.6 <= s["lon"] <= 0.4):
-                out_of_bounds.append(s["name"])
-    if out_of_bounds:
-        print(f"\n⚠ Schools outside London bounds: {out_of_bounds}")
+    # Verification
+    failed = [s["name"] for s in schools if not s.get("lat") or not s.get("lon")]
+    if failed:
+        print(f"\n⚠ {len(failed)} schools failed to geocode: {failed}")
     else:
-        print("\n✓ All geocoded schools are within London bounds.")
+        print(f"\n✓ All {len(schools)} schools geocoded successfully.")
 
 
 if __name__ == "__main__":

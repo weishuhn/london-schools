@@ -7,8 +7,10 @@ from html.parser import HTMLParser
 
 from config import (
     ALL_SCHOOLS_FILE,
+    ENGLAND_SCHOOLS_FILE,
     LONDON_SCHOOLS_FILE,
     LONDON_LOCATIONS,
+    WALES_LOCATIONS,
 )
 
 PARENT_POWER_URL = (
@@ -141,6 +143,14 @@ def main():
         json.dumps(all_schools, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     print(f"Wrote {ALL_SCHOOLS_FILE}")
+
+    # Filter to England (exclude Wales)
+    england_schools = [s for s in all_schools if s["location"] not in WALES_LOCATIONS]
+    print(f"Filtered to {len(england_schools)} England schools.")
+    ENGLAND_SCHOOLS_FILE.write_text(
+        json.dumps(england_schools, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    print(f"Wrote {ENGLAND_SCHOOLS_FILE}")
 
     # Filter to London
     london_schools = [s for s in all_schools if s["location"] in LONDON_LOCATIONS]

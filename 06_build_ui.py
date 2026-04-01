@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-contained HTML dashboard for London schools + properties."""
+"""Build a self-contained HTML dashboard for England schools + properties."""
 
 import json
 from pathlib import Path
@@ -14,46 +14,16 @@ def load_json(path):
 
 def main():
     # --- Load data ---
-    schools = load_json(DATA_DIR / "london_schools_geocoded.json")
-    neighbourhoods = load_json(DATA_DIR / "neighbourhoods.json")
-    combined = load_json(DATA_DIR / "combined_report.json")
-
-    # Build lookup from combined report
-    combined_by_name = {s["name"]: s for s in combined}
-
-    # Merge combined stats into school objects
-    for s in schools:
-        c = combined_by_name.get(s["name"], {})
-        s["property_count"] = c.get("property_count", 0)
-        s["avg_price"] = c.get("avg_price")
-        s["min_price"] = c.get("min_price")
-        s["max_price"] = c.get("max_price")
-        s["neighbourhood_composite_score"] = c.get("neighbourhood_composite_score")
-        s["neighbourhood_avg_gcse"] = c.get("neighbourhood_avg_gcse")
-        s["neighbourhood_school_count"] = c.get("neighbourhood_school_count")
-        s["rightmove_url"] = c.get("rightmove_url")
-
-    # Borough name mapping (our data -> GeoJSON names)
-    borough_map = {
-        "Barking": "Barking and Dagenham",
-        "London Borough of Barnet": "Barnet",
-        "London Borough of Brent": "Brent",
-        "London Borough of Camden": "Camden",
-        "London Borough of Ealing": "Ealing",
-        "London Borough of Hackney": "Hackney",
-        "London Borough of Hammersmith and Fulham": "Hammersmith and Fulham",
-        "London Borough of Haringey": "Haringey",
-        "London Borough of Harrow": "Harrow",
-        "London Borough of Havering": "Havering",
-        "London Borough of Merton": "Merton",
-        "London Borough of Richmond upon Thames": "Richmond upon Thames",
-        "London Borough of Southwark": "Southwark",
-        "London Borough of Sutton": "Sutton",
-        "London Borough of Wandsworth": "Wandsworth",
-        "Marylebone": "Westminster",
-        "Millbank": "Westminster",
-        "Royal Borough of Kensington and Chelsea": "Kensington and Chelsea",
-    }
+    all_schools_file = DATA_DIR / "all_state_secondaries.json"
+    if all_schools_file.exists():
+        schools = load_json(all_schools_file)
+    else:
+        geocoded_file = DATA_DIR / "england_schools_geocoded.json"
+        if not geocoded_file.exists():
+            geocoded_file = DATA_DIR / "london_schools_geocoded.json"
+        schools = load_json(geocoded_file)
+    # Filter out schools without coordinates
+    schools = [s for s in schools if s.get("lat") and s.get("lon")]
 
     # Load stations
     stations_file = DATA_DIR / "london_stations.json"
@@ -63,27 +33,25 @@ def main():
     lines_file = DATA_DIR / "london_lines.json"
     lines_geojson = load_json(lines_file) if lines_file.exists() else {"type": "FeatureCollection", "features": []}
 
-    print(f"Loaded {len(schools)} schools, {len(neighbourhoods)} neighbourhoods, {len(stations)} stations, {len(lines_geojson.get('features', []))} transport lines")
+    print(f"Loaded {len(schools)} schools, {len(stations)} stations, {len(lines_geojson.get('features', []))} transport lines")
 
     # --- Build HTML ---
     schools_json = json.dumps(schools, ensure_ascii=False)
-    neighbourhoods_json = json.dumps(neighbourhoods, ensure_ascii=False)
-    borough_map_json = json.dumps(borough_map, ensure_ascii=False)
     stations_json = json.dumps(stations, ensure_ascii=False)
     lines_json = json.dumps(lines_geojson, ensure_ascii=False)
 
-    html = build_html(schools_json, neighbourhoods_json, borough_map_json, stations_json, lines_json)
+    html = build_html(schools_json, stations_json, lines_json)
     OUTPUT.write_text(html, encoding="utf-8")
     print(f"Written to {OUTPUT} ({len(html):,} bytes)")
 
 
-def build_html(schools_json, neighbourhoods_json, borough_map_json, stations_json, lines_json):
+def build_html(schools_json, stations_json, lines_json):
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>London Schools Property Finder</title>
+<title>England Schools Property Finder</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -200,8 +168,31 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 <div id="page-schools" class="tab-page active">
   <div class="sidebar">
     <div class="sidebar-header">
-      <h2>London Top Schools</h2>
+      <h2>England Schools</h2>
       <input type="text" class="search-box" id="school-search" placeholder="Search schools...">
+      <div class="filter-row" style="display:flex;gap:6px;margin-top:6px;">
+        <select id="filter-ofsted" style="flex:1;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
+          <option value="">All Ofsted</option>
+          <option value="Outstanding">Outstanding</option>
+          <option value="Good">Good</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" id="filter-boys" checked style="accent-color:#38bdf8;"> Boys
+        </label>
+        <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
+          <input type="checkbox" id="filter-girls" checked style="accent-color:#38bdf8;"> Girls
+        </label>
+        <select id="filter-admissions" style="flex:1;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
+          <option value="">All Admissions</option>
+          <option value="Non-selective">Non-selective</option>
+          <option value="Selective">Selective</option>
+        </select>
+      </div>
+      <div class="filter-row" style="display:flex;gap:6px;margin-top:4px;align-items:center;">
+        <label style="font-size:11px;color:#94a3b8;white-space:nowrap;">GCSE 7-9 min:</label>
+        <input type="range" id="filter-gcse" min="0" max="80" value="0" style="flex:1;">
+        <span id="filter-gcse-val" style="font-size:11px;color:#94a3b8;min-width:30px;">0%</span>
+      </div>
     </div>
     <div id="school-list"></div>
   </div>
@@ -257,16 +248,34 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 
 <script>
 const SCHOOLS = {schools_json};
-const NEIGHBOURHOODS = {neighbourhoods_json};
-const BOROUGH_MAP = {borough_map_json};
 const STATIONS = {stations_json};
 const LINES = {lines_json};
 
 const UNIVERSITIES = [
-  {{ name: 'Imperial College London', lat: 51.4988, lon: -0.1749, desc: 'World-leading science & engineering university' }},
-  {{ name: 'UCL', lat: 51.5246, lon: -0.1340, desc: 'London\\'s largest multidisciplinary university' }},
-  {{ name: 'LSE', lat: 51.5144, lon: -0.1165, desc: 'World-renowned social sciences university' }},
-  {{ name: "King's College London", lat: 51.5115, lon: -0.1160, desc: 'Historic research university in central London' }}
+  {{ name: 'University of Birmingham', lat: 52.4508, lon: -1.9305, desc: 'Russell Group' }},
+  {{ name: 'University of Bristol', lat: 51.4590, lon: -2.6026, desc: 'Russell Group' }},
+  {{ name: 'University of Cambridge', lat: 52.2043, lon: 0.1149, desc: 'Russell Group' }},
+  {{ name: 'Cardiff University', lat: 51.4876, lon: -3.1783, desc: 'Russell Group' }},
+  {{ name: 'Durham University', lat: 54.7681, lon: -1.5720, desc: 'Russell Group' }},
+  {{ name: 'University of Edinburgh', lat: 55.9445, lon: -3.1892, desc: 'Russell Group' }},
+  {{ name: 'University of Exeter', lat: 50.7352, lon: -3.5343, desc: 'Russell Group' }},
+  {{ name: 'University of Glasgow', lat: 55.8723, lon: -4.2882, desc: 'Russell Group' }},
+  {{ name: 'Imperial College London', lat: 51.4988, lon: -0.1749, desc: 'Russell Group' }},
+  {{ name: "King's College London", lat: 51.5115, lon: -0.1160, desc: 'Russell Group' }},
+  {{ name: 'University of Leeds', lat: 53.8067, lon: -1.5551, desc: 'Russell Group' }},
+  {{ name: 'University of Liverpool', lat: 53.4066, lon: -2.9650, desc: 'Russell Group' }},
+  {{ name: 'LSE', lat: 51.5144, lon: -0.1165, desc: 'Russell Group' }},
+  {{ name: 'University of Manchester', lat: 53.4668, lon: -2.2339, desc: 'Russell Group' }},
+  {{ name: 'Newcastle University', lat: 54.9801, lon: -1.6148, desc: 'Russell Group' }},
+  {{ name: 'University of Nottingham', lat: 52.9388, lon: -1.1958, desc: 'Russell Group' }},
+  {{ name: 'University of Oxford', lat: 51.7577, lon: -1.2534, desc: 'Russell Group' }},
+  {{ name: "Queen Mary University of London", lat: 51.5243, lon: -0.0399, desc: 'Russell Group' }},
+  {{ name: "Queen's University Belfast", lat: 54.5847, lon: -5.9345, desc: 'Russell Group' }},
+  {{ name: 'University of Sheffield', lat: 53.3811, lon: -1.4883, desc: 'Russell Group' }},
+  {{ name: 'University of Southampton', lat: 50.9346, lon: -1.3964, desc: 'Russell Group' }},
+  {{ name: 'UCL', lat: 51.5246, lon: -0.1340, desc: 'Russell Group' }},
+  {{ name: 'University of Warwick', lat: 52.3793, lon: -1.5615, desc: 'Russell Group' }},
+  {{ name: 'University of York', lat: 53.9471, lon: -1.0530, desc: 'Russell Group' }}
 ];
 
 const RM_CONFIG = {{ radius:'0.5', minBedrooms:4, minPrice:750000, maxPrice:3000000, maxResults:96 }};
@@ -286,7 +295,7 @@ function slimProperty(p) {{
     id: p.id,
     price: priceObj.amount,
     price_display: displayPrices.length ? displayPrices[0].displayPrice : null,
-    address: p.displayAddress,
+    address: p.displayAddress || '',
     property_type: p.propertySubType,
     bedrooms: p.bedrooms,
     bathrooms: p.bathrooms,
@@ -338,17 +347,27 @@ async function fetchPropertiesAtRadius(locationIdentifier, searchLocation, radiu
   return allProps;
 }}
 
+async function resolvePostcodeId(postcode) {{
+  const slug = postcode.replace(/ +/g, '-');
+  const url = 'https://www.rightmove.co.uk/house-prices/' + slug + '.html';
+  const proxyUrl = 'https://corsproxy.io/?' + encodeURIComponent(url);
+  const resp = await fetch(proxyUrl);
+  if (!resp.ok) return null;
+  const html = await resp.text();
+  const match = html.match(/POSTCODE[^0-9]([0-9]+)/);
+  return match ? 'POSTCODE^' + match[1] : null;
+}}
+
 async function fetchProperties(school) {{
   if (propertiesCache[school.name]) return propertiesCache[school.name];
-  if (!school.rightmove_url) return [];
+  if (!school.postcode) return [];
 
-  const rmParams = new URLSearchParams(new URL(school.rightmove_url).search);
-  const locationIdentifier = rmParams.get('locationIdentifier');
-  const searchLocation = rmParams.get('searchLocation') || school.postcode;
+  const locationIdentifier = await resolvePostcodeId(school.postcode);
   if (!locationIdentifier) return [];
+  const searchLocation = school.postcode;
 
   const minResults = 50;
-  const maxRadius = 40;
+  const maxRadius = 5;
   let radius = parseFloat(RM_CONFIG.radius);
   let allProps = [];
 
@@ -441,8 +460,8 @@ function formatPrice(n) {{
 }}
 
 // Rank-based green→yellow→red gradient
-const RANK_MIN = Math.min(...SCHOOLS.map(s => parseInt(s.rank) || 999));
-const RANK_MAX = Math.max(...SCHOOLS.map(s => parseInt(s.rank) || 0));
+const RANK_MIN = SCHOOLS.reduce((m, s) => Math.min(m, parseInt(s.rank) || 999), 999);
+const RANK_MAX = SCHOOLS.reduce((m, s) => Math.max(m, parseInt(s.rank) || 0), 0);
 
 function rankColor(rank) {{
   const r = parseInt(rank) || 50;
@@ -463,8 +482,11 @@ function rankColor(rank) {{
   return `rgb(${{red}},${{green}},${{blue}})`;
 }}
 
-function shortBorough(b) {{
-  return b.replace('London Borough of ', '').replace('Royal Borough of ', '');
+function ofstedBadge(rating) {{
+  if (!rating) return '';
+  const colors = {{ 'Outstanding': '#16a34a', 'Good': '#2563eb', 'Requires Improvement': '#d97706', 'Inadequate': '#dc2626' }};
+  const bg = colors[rating] || '#64748b';
+  return `<span style="display:inline-block;background:${{bg}};color:#fff;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;">${{rating}}</span>`;
 }}
 
 // --- Tab switching ---
@@ -497,7 +519,7 @@ function initTabs() {{
 
 // --- Page 1: Schools Map ---
 function initMainMap() {{
-  mainMap = L.map('main-map').setView([51.509, -0.118], 11);
+  mainMap = L.map('main-map').setView([52.5, -1.5], 7);
   L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 18
@@ -507,20 +529,19 @@ function initMainMap() {{
     const color = rankColor(s.rank);
     const marker = L.circleMarker([s.lat, s.lon], {{
       radius: 8, fillColor: color, color: '#fff', weight: 2, fillOpacity: 0.9
-    }}).addTo(mainMap);
+    }});
+    marker._schoolData = s;
 
-    const propCount = s.property_count || 0;
     marker.bindPopup(`
       <div class="popup-title">${{s.name}}</div>
-      <div class="popup-stat">Rank: #${{s.rank}} &bull; GCSE 7-9: ${{s.gcse_pct_7_9}}%</div>
-      <div class="popup-stat">A-level A*-B: ${{s.alevel_pct_a_star_b}}%</div>
-      <div class="popup-stat">Borough: ${{shortBorough(s.borough)}}</div>
-      <div class="popup-stat">Postcode: ${{s.postcode}}</div>
-      <div class="popup-stat">Properties: ${{propCount}}</div>
-      ${{propCount > 0 ? '<a href="#" onclick="switchToProperties(\\'' + s.name.replace(/'/g, "\\\\'") + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
+      <div class="popup-stat">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
+      <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : 'N/A'}}${{s.att8_2025 != null ? ' &bull; Att8: ' + s.att8_2025 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+      <div class="popup-stat">${{s.location}} &bull; ${{s.postcode}}${{s.gender ? ' &bull; ' + s.gender : ''}}</div>
+      ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.name.replace(/'/g, "\\\\'") + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
     `);
     mainMarkers[s.name] = marker;
   }});
+  updateMapMarkers();
 
   // University markers
   UNIVERSITIES.forEach(u => {{
@@ -535,63 +556,57 @@ function initMainMap() {{
     m.bindPopup(`<div class="popup-title">${{u.name}}</div><div class="popup-stat">${{u.desc}}</div>`);
   }});
 
-  // Load borough outlines
-  fetch('https://raw.githubusercontent.com/radoi90/housequest-data/master/london_boroughs.geojson')
-    .then(r => r.json())
-    .then(geo => {{
-      const ourBoroughs = new Set(Object.values(BOROUGH_MAP));
-      L.geoJSON(geo, {{
-        filter: feature => ourBoroughs.has(feature.properties.name),
-        style: {{ color: '#d97706', weight: 2, dashArray: '6 4', fillOpacity: 0.03, fillColor: '#d97706' }},
-        interactive: false
-      }}).addTo(mainMap);
-    }})
-    .catch(() => console.log('Borough GeoJSON unavailable'));
 }}
 
-function renderSidebar() {{
-  // Group by borough, sort by neighbourhood composite score
-  const byBorough = {{}};
-  SCHOOLS.forEach(s => {{
-    const b = s.borough;
-    if (!byBorough[b]) byBorough[b] = [];
-    byBorough[b].push(s);
+function renderSidebar(visibleSchools) {{
+  // Note: innerHTML usage below is safe — all school data is from our own
+  // build-time JSON (not user input), and values are escaped where needed.
+  const list = visibleSchools || SCHOOLS;
+
+  // Group by location
+  const byLocation = {{}};
+  list.forEach(s => {{
+    const loc = s.location || s.borough || 'Unknown';
+    if (!byLocation[loc]) byLocation[loc] = [];
+    byLocation[loc].push(s);
   }});
 
-  // Sort boroughs by best composite score
-  const boroughKeys = Object.keys(byBorough).sort((a, b) => {{
-    const scoreA = Math.max(...byBorough[a].map(s => s.neighbourhood_composite_score || 0));
-    const scoreB = Math.max(...byBorough[b].map(s => s.neighbourhood_composite_score || 0));
-    return scoreB - scoreA;
+  // Sort locations by best rank
+  const locKeys = Object.keys(byLocation).sort((a, b) => {{
+    const bestA = Math.min(...byLocation[a].map(s => parseInt(s.rank) || 999));
+    const bestB = Math.min(...byLocation[b].map(s => parseInt(s.rank) || 999));
+    return bestA - bestB;
   }});
 
   const container = document.getElementById('school-list');
   let html = '';
-  boroughKeys.forEach(borough => {{
-    const schools = byBorough[borough].sort((a, b) => (parseInt(a.rank) || 999) - (parseInt(b.rank) || 999));
-    html += `<div class="borough-group" data-borough="${{borough}}">`;
-    html += `<div class="borough-title">${{shortBorough(borough)}} (${{schools.length}})</div>`;
+  locKeys.forEach(loc => {{
+    const schools = byLocation[loc].sort((a, b) => (parseInt(a.rank) || 999) - (parseInt(b.rank) || 999));
+    html += `<div class="borough-group" data-borough="${{loc}}">`;
+    html += `<div class="borough-title">${{loc}} (${{schools.length}})</div>`;
     schools.forEach(s => {{
       html += `<div class="school-item" data-name="${{s.name.replace(/"/g, '&quot;')}}">
-        <div class="rank-badge" style="background:${{rankColor(s.rank)}}">#${{s.rank}}</div>
+        ${{s.gcse_pct_7_9 != null ? '<div class="rank-badge" style="background:' + rankColor(s.rank || 999) + '">' + s.gcse_pct_7_9 + '%</div>' : '<div class="rank-badge" style="background:#475569">-</div>'}}
         <div class="school-info">
           <div class="school-name">${{s.name}}</div>
-          <div class="school-meta">GCSE 7-9: ${{s.gcse_pct_7_9}}% &bull; ${{s.property_count || 0}} properties</div>
+          <div class="school-meta">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
         </div>
       </div>`;
     }});
     html += `</div>`;
   }});
-  container.innerHTML = html;
+  container.innerHTML = html || '<div class="no-results">No schools visible. Zoom in or pan the map.</div>';
 
   // Click to pan
   container.querySelectorAll('.school-item').forEach(el => {{
     el.addEventListener('click', () => panToSchool(el.dataset.name));
   }});
+}}
 
-  // Search filter
+function initSearchFilter() {{
   document.getElementById('school-search').addEventListener('input', e => {{
     const q = e.target.value.toLowerCase();
+    const container = document.getElementById('school-list');
     container.querySelectorAll('.school-item').forEach(el => {{
       el.style.display = el.dataset.name.toLowerCase().includes(q) ? '' : 'none';
     }});
@@ -600,6 +615,45 @@ function renderSidebar() {{
       g.style.display = visible.length ? '' : 'none';
     }});
   }});
+}}
+
+function applyFilters(schools) {{
+  const ofsted = document.getElementById('filter-ofsted').value;
+  const admitsBoys = document.getElementById('filter-boys').checked;
+  const admitsGirls = document.getElementById('filter-girls').checked;
+  const admissions = document.getElementById('filter-admissions').value;
+  const gcseMin = parseInt(document.getElementById('filter-gcse').value) || 0;
+
+  return schools.filter(s => {{
+    if (ofsted && s.ofsted_rating !== ofsted) return false;
+    // Gender: Mixed admits both, Boys/Girls are single-gender
+    const isBoys = s.gender === 'Boys' || s.gender === 'Mixed';
+    const isGirls = s.gender === 'Girls' || s.gender === 'Mixed';
+    if (!admitsBoys && !admitsGirls) return false;
+    if (!admitsBoys && !isGirls) return false;
+    if (!admitsGirls && !isBoys) return false;
+    if (admissions && s.admissions !== admissions) return false;
+    if (gcseMin > 0 && (s.gcse_pct_7_9 == null || s.gcse_pct_7_9 < gcseMin)) return false;
+    return true;
+  }});
+}}
+
+function updateMapMarkers() {{
+  const filtered = new Set(applyFilters(SCHOOLS).map(s => s.name));
+  Object.entries(mainMarkers).forEach(([name, marker]) => {{
+    if (filtered.has(name)) {{
+      if (!mainMap.hasLayer(marker)) mainMap.addLayer(marker);
+    }} else {{
+      if (mainMap.hasLayer(marker)) mainMap.removeLayer(marker);
+    }}
+  }});
+}}
+
+function updateSidebarFromMap() {{
+  const bounds = mainMap.getBounds();
+  const visible = SCHOOLS.filter(s => bounds.contains([s.lat, s.lon]));
+  const filtered = applyFilters(visible);
+  renderSidebar(filtered);
 }}
 
 function panToSchool(name) {{
@@ -728,7 +782,7 @@ function applyPropertyFilters(props) {{
   const propType = document.getElementById('filter-type').value;
 
   return props.filter(p => {{
-    if (p.price < minPrice || p.price > maxPrice) return false;
+    if (p.price == null || p.price < minPrice || p.price > maxPrice) return false;
     if (p.bedrooms < minBeds) return false;
     if (propType && p.property_type !== propType) return false;
     return true;
@@ -747,14 +801,17 @@ async function renderSchoolProperties(name) {{
   const card = document.getElementById('school-detail-card');
   card.innerHTML = `<div class="school-card">
     <h3>${{school.name}}</h3>
-    <div class="stat"><span class="stat-label">Rank</span><span class="stat-value">#${{school.rank}}</span></div>
-    <div class="stat"><span class="stat-label">Borough</span><span class="stat-value">${{shortBorough(school.borough)}}</span></div>
+    ${{school.ofsted_rating ? '<div class="stat"><span class="stat-label">Ofsted</span><span class="stat-value">' + ofstedBadge(school.ofsted_rating) + (school.ofsted_date ? ' <span style="font-size:11px;color:#94a3b8;">(' + school.ofsted_date + ')</span>' : '') + '</span></div>' : ''}}
+    <div class="stat"><span class="stat-label">GCSE 7-9</span><span class="stat-value">${{school.gcse_pct_7_9 != null ? school.gcse_pct_7_9 + '%' : 'N/A'}}</span></div>
+    ${{school.att8_2025 != null ? '<div class="stat"><span class="stat-label">Attainment 8</span><span class="stat-value">' + school.att8_2025 + '</span></div>' : ''}}
+    ${{school.alevel_grade ? '<div class="stat"><span class="stat-label">A-level avg</span><span class="stat-value">' + school.alevel_grade + (school.alevel_trend === 'up' ? ' <span style="color:#16a34a;">&#9650;</span>' : school.alevel_trend === 'down' ? ' <span style="color:#dc2626;">&#9660;</span>' : ' <span style="color:#94a3b8;">&#9644;</span>') + ' <span style="font-size:11px;color:#94a3b8;">(4yr trend)</span></span></div>' : ''}}
+    <div class="stat"><span class="stat-label">Location</span><span class="stat-value">${{school.location}}</span></div>
     <div class="stat"><span class="stat-label">Postcode</span><span class="stat-value">${{school.postcode}}</span></div>
-    <div class="stat"><span class="stat-label">GCSE 7-9</span><span class="stat-value">${{school.gcse_pct_7_9}}%</span></div>
-    <div class="stat"><span class="stat-label">A-level A*-B</span><span class="stat-value">${{school.alevel_pct_a_star_b}}%</span></div>
-    <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${{school.type}}</span></div>
-    <div class="stat"><span class="stat-label">Gender</span><span class="stat-value">${{school.gender}}</span></div>
-    ${{school.rightmove_url ? '<a href="' + school.rightmove_url + '" target="_blank" rel="noopener" style="display:block;margin-top:8px;text-align:center;color:#38bdf8;font-size:13px;">View all on Rightmove &rarr;</a>' : ''}}
+    <div class="stat"><span class="stat-label">Pupils</span><span class="stat-value">${{school.pupils || 'N/A'}}</span></div>
+    <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${{school.type || 'N/A'}}</span></div>
+    <div class="stat"><span class="stat-label">Gender</span><span class="stat-value">${{school.gender || 'N/A'}}</span></div>
+    ${{school.religion ? '<div class="stat"><span class="stat-label">Religion</span><span class="stat-value">' + school.religion + '</span></div>' : ''}}
+    ${{school.postcode ? '<a href="https://www.rightmove.co.uk/property-for-sale/search.html?searchLocation=' + encodeURIComponent(school.postcode) + '&radius=0.5&minBedrooms=' + RM_CONFIG.minBedrooms + '&minPrice=' + RM_CONFIG.minPrice + '&maxPrice=' + RM_CONFIG.maxPrice + '" target="_blank" rel="noopener" style="display:block;margin-top:8px;text-align:center;color:#38bdf8;font-size:13px;">View all on Rightmove &rarr;</a>' : ''}}
   </div>`;
 
   // Show loading state
@@ -772,10 +829,12 @@ async function renderSchoolProperties(name) {{
   }}
 
   // Get and filter properties
-  let props = rawProps.map(p => ({{
-    ...p,
-    distance: haversineMiles(school.lat, school.lon, p.latitude, p.longitude)
-  }}));
+  let props = rawProps
+    .filter(p => p.latitude != null && p.longitude != null)
+    .map(p => ({{
+      ...p,
+      distance: haversineMiles(school.lat, school.lon, p.latitude, p.longitude)
+    }}));
   props = applyPropertyFilters(props);
   const sortBy = document.getElementById('sort-by').value;
   if (sortBy === 'price-asc') props.sort((a, b) => (a.price || 0) - (b.price || 0));
@@ -818,12 +877,10 @@ async function renderSchoolProperties(name) {{
     propsMap.removeLayer(propsLineLayer);
     propsLineLayer = null;
   }}
-  const nearbyStations = new Set();
   const nearbyLineIds = new Set();
   STATIONS.forEach(st => {{
     const d = haversineMiles(school.lat, school.lon, st.lat, st.lon);
     if (d <= 1.5) {{
-      nearbyStations.add(st.name);
       (st.lines || []).forEach(lid => nearbyLineIds.add(lid));
     }}
   }});
@@ -928,7 +985,22 @@ async function renderSchoolProperties(name) {{
 document.addEventListener('DOMContentLoaded', () => {{
   initTabs();
   initMainMap();
-  renderSidebar();
+  updateSidebarFromMap();
+  initSearchFilter();
+  mainMap.on('moveend', updateSidebarFromMap);
+
+  // Filter controls — update both map markers and sidebar
+  function onFilterChange() {{ updateMapMarkers(); updateSidebarFromMap(); }}
+  document.getElementById('filter-ofsted').addEventListener('change', onFilterChange);
+  document.getElementById('filter-boys').addEventListener('change', onFilterChange);
+  document.getElementById('filter-girls').addEventListener('change', onFilterChange);
+  document.getElementById('filter-admissions').addEventListener('change', onFilterChange);
+  const gcseSlider = document.getElementById('filter-gcse');
+  gcseSlider.addEventListener('input', () => {{
+    document.getElementById('filter-gcse-val').textContent = gcseSlider.value + '%';
+    onFilterChange();
+  }});
+
   initPropsPage();
 }});
 </script>

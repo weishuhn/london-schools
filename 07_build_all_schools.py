@@ -25,7 +25,7 @@ OFSTED_LABELS = {"1": "Outstanding", "2": "Good", "3": "Requires Improvement", "
 def osgb36_to_wgs84(easting, northing):
     """Convert OS National Grid (OSGB36) to WGS84 lat/lon.
 
-    Uses a simplified Helmert transformation that's accurate to ~5m.
+    Uses the OS Helmert transformation, accurate to ~5m.
     """
     # Airy 1830 ellipsoid
     a, b = 6377563.396, 6356256.909
@@ -67,13 +67,33 @@ def osgb36_to_wgs84(easting, northing):
     lat = phi - VII * dE**2 + VIII * dE**4 - IX * dE**6
     lon = lon0 + X * dE - XI * dE**3 + XII * dE**5
 
-    # Helmert transform OSGB36 -> WGS84
-    lat_d, lon_d = math.degrees(lat), math.degrees(lon)
-    # Approximate correction (good to ~5m)
-    lat_d += 0.00004  # ~4.5m north
-    lon_d += 0.00015  # ~10m east
+    lat, lon = airy1830_to_wgs84(lat, lon)
+    return round(math.degrees(lat), 6), round(math.degrees(lon), 6)
 
-    return round(lat_d, 6), round(lon_d, 6)
+
+def airy1830_to_wgs84(lat, lon):
+    """Shift OSGB36 lat/lon (radians) to WGS84 with OS's 7-parameter Helmert transform."""
+    a, b = 6377563.396, 6356256.909
+    e2 = 1 - (b * b) / (a * a)
+    nu = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    x = nu * math.cos(lat) * math.cos(lon)
+    y = nu * math.cos(lat) * math.sin(lon)
+    z = (1 - e2) * nu * math.sin(lat)
+
+    scale = 1 - 20.4894e-6
+    rx, ry, rz = (math.radians(sec / 3600) for sec in (0.1502, 0.2470, 0.8421))
+    x2 = 446.448 + scale * x - rz * y + ry * z
+    y2 = -125.157 + rz * x + scale * y - rx * z
+    z2 = 542.060 - ry * x + rx * y + scale * z
+
+    a, b = 6378137.0, 6356752.3142
+    e2 = 1 - (b * b) / (a * a)
+    p = math.hypot(x2, y2)
+    lat = math.atan2(z2, p * (1 - e2))
+    for _ in range(10):
+        nu = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+        lat = math.atan2(z2 + e2 * nu * math.sin(lat), p)
+    return lat, math.atan2(y2, x2)
 
 
 def load_gias():

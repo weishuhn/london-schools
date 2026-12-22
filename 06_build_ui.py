@@ -24,6 +24,9 @@ def main():
         schools = load_json(geocoded_file)
     # Filter out schools without coordinates
     schools = [s for s in schools if s.get("lat") and s.get("lon")]
+    # School names are not unique, so the page looks schools up by id
+    for i, s in enumerate(schools):
+        s["id"] = str(s.get("urn") or f"n{i}")
 
     # Load stations
     stations_file = DATA_DIR / "london_stations.json"
@@ -208,21 +211,23 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
     <div id="school-detail-card"></div>
     <div class="filter-section">
       <label for="filter-min-price">Min Price (&pound;)</label>
-      <input type="number" id="filter-min-price" placeholder="e.g. 750000" step="50000">
+      <input type="number" id="filter-min-price" value="750000" min="0" placeholder="No minimum" step="50000">
       <label for="filter-max-price">Max Price (&pound;)</label>
-      <input type="number" id="filter-max-price" placeholder="e.g. 5000000" step="50000">
+      <input type="number" id="filter-max-price" value="3000000" min="0" placeholder="No maximum" step="50000">
       <label for="filter-beds">Min Bedrooms</label>
       <select id="filter-beds">
         <option value="0">Any</option>
-        <option value="3">3</option>
-        <option value="4">4</option>
-        <option value="5">5</option>
+        <option value="1">1+</option>
+        <option value="2">2+</option>
+        <option value="3">3+</option>
+        <option value="4" selected>4+</option>
+        <option value="5">5+</option>
         <option value="6">6+</option>
       </select>
       <label for="filter-type">Property Type</label>
       <select id="filter-type">
         <option value="">All</option>
-        <option value="Flat">Flat</option>
+        <option value="Flat">Flat / Apartment</option>
         <option value="Terraced">Terraced</option>
         <option value="Semi-Detached">Semi-Detached</option>
         <option value="Detached">Detached</option>
@@ -278,8 +283,18 @@ const UNIVERSITIES = [
   {{ name: 'University of York', lat: 53.9471, lon: -1.0530, desc: 'Russell Group' }}
 ];
 
-const RM_CONFIG = {{ radius:'0.5', minBedrooms:4, minPrice:750000, maxPrice:3000000, maxResults:96 }};
+const PROPERTY_API = 'https://london-schools-api.weishuhn.net';
+const SEARCH_RADII = ['0.5', '1', '3', '5'];  // miles; Rightmove rejects most other values
+const PAGE_SIZE = 24;
+const MAX_PER_RADIUS = 96;
+const ENOUGH_RESULTS = 50;
+const FLAT_TYPES = ['Flat', 'Apartment', 'Studio', 'Maisonette', 'Penthouse', 'Ground Flat', 'Ground Maisonette', 'Duplex', 'Block of Apartments'];
+const postcodeCache = {{}};
 const propertiesCache = {{}};
+
+function esc(value) {{
+  return String(value ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+}}
 
 function slimProperty(p) {{
   const priceObj = p.price || {{}};
@@ -308,77 +323,56 @@ function slimProperty(p) {{
   }};
 }}
 
-async function fetchPropertiesAtRadius(locationIdentifier, searchLocation, radius) {{
-  const allProps = [];
-  const seen = new Set();
-  const maxResults = RM_CONFIG.maxResults;
-
-  for (let index = 0; index < maxResults; index += 24) {{
-    const params = new URLSearchParams({{
-      searchLocation,
-      useLocationIdentifier: 'true',
-      locationIdentifier,
-      radius: String(radius),
-      _includeSSTC: 'true',
-      index: String(index),
-      sortType: '6',
-      channel: 'BUY',
-      minBedrooms: String(RM_CONFIG.minBedrooms),
-      minPrice: String(RM_CONFIG.minPrice),
-      maxPrice: String(RM_CONFIG.maxPrice),
-    }});
-    const apiUrl = 'https://www.rightmove.co.uk/api/property-search/listing/search?' + params.toString();
-    const proxyUrl = 'https://corsproxy.io/?' + encodeURIComponent(apiUrl);
-
-    const resp = await fetch(proxyUrl);
-    if (!resp.ok) throw new Error('Rightmove API error: ' + resp.status);
-    const data = await resp.json();
-    const props = data.properties || [];
-    if (props.length === 0) break;
-
-    for (const p of props) {{
-      if (p.id && seen.has(p.id)) continue;
-      if (p.id) seen.add(p.id);
-      allProps.push(slimProperty(p));
-      if (allProps.length >= maxResults) break;
-    }}
-    if (allProps.length >= maxResults) break;
-  }}
-  return allProps;
+async function callPropertyApi(path, params) {{
+  const resp = await fetch(PROPERTY_API + path + '?' + new URLSearchParams(params));
+  const data = await resp.json().catch(() => ({{}}));
+  if (!resp.ok) throw new Error(data.error || 'Property service returned ' + resp.status);
+  return data;
 }}
 
 async function resolvePostcodeId(postcode) {{
-  const slug = postcode.replace(/ +/g, '-');
-  const url = 'https://www.rightmove.co.uk/house-prices/' + slug + '.html';
-  const proxyUrl = 'https://corsproxy.io/?' + encodeURIComponent(url);
-  const resp = await fetch(proxyUrl);
-  if (!resp.ok) return null;
-  const html = await resp.text();
-  const match = html.match(/POSTCODE[^0-9]([0-9]+)/);
-  return match ? 'POSTCODE^' + match[1] : null;
+  if (!postcodeCache[postcode]) {{
+    const data = await callPropertyApi('/postcode', {{ postcode }});
+    postcodeCache[postcode] = data.locationIdentifier;
+  }}
+  return postcodeCache[postcode];
+}}
+
+// Filters that Rightmove applies for us, so results are not limited to a preset range
+function searchFilters() {{
+  const filters = {{}};
+  const minPrice = parseInt(document.getElementById('filter-min-price').value);
+  const maxPrice = parseInt(document.getElementById('filter-max-price').value);
+  const minBedrooms = parseInt(document.getElementById('filter-beds').value);
+  if (minPrice > 0) filters.minPrice = minPrice;
+  if (maxPrice > 0) filters.maxPrice = maxPrice;
+  if (minBedrooms > 0) filters.minBedrooms = minBedrooms;
+  return filters;
 }}
 
 async function fetchProperties(school) {{
-  if (propertiesCache[school.name]) return propertiesCache[school.name];
   if (!school.postcode) return [];
+  const filters = searchFilters();
+  const cacheKey = school.id + '?' + new URLSearchParams(filters);
+  if (propertiesCache[cacheKey]) return propertiesCache[cacheKey];
 
   const locationIdentifier = await resolvePostcodeId(school.postcode);
-  if (!locationIdentifier) return [];
-  const searchLocation = school.postcode;
-
-  const minResults = 50;
-  const maxRadius = 5;
-  let radius = parseFloat(RM_CONFIG.radius);
-  let allProps = [];
-
-  while (allProps.length < minResults && radius <= maxRadius) {{
-    allProps = await fetchPropertiesAtRadius(locationIdentifier, searchLocation, radius);
-    if (allProps.length >= minResults) break;
-    radius += 0.25;
+  // Widen the search until there are enough homes, keeping the nearer ones already found
+  const found = new Map();
+  for (const radius of SEARCH_RADII) {{
+    for (let index = 0; index < MAX_PER_RADIUS; index += PAGE_SIZE) {{
+      const data = await callPropertyApi('/search', {{
+        postcode: school.postcode, locationIdentifier, radius, index, ...filters
+      }});
+      data.properties.forEach(p => {{ if (p.id) found.set(p.id, slimProperty(p)); }});
+      const total = parseInt(String(data.resultCount).replace(/,/g, '')) || 0;
+      if (data.properties.length === 0 || index + PAGE_SIZE >= total) break;
+    }}
+    if (found.size >= ENOUGH_RESULTS) break;
   }}
 
-  propertiesCache[school.name] = allProps;
-  return allProps;
+  propertiesCache[cacheKey] = [...found.values()];
+  return propertiesCache[cacheKey];
 }}
 
 const MODE_COLORS = {{
@@ -394,7 +388,8 @@ let mainMap, propsMap, mainMarkers = {{}}, propsMarkers = [];
 let propsLineLayer = null;
 let mainTransitMarkers = [];
 let mainLineLayer = null;
-let currentSchool = null;
+let currentSchool = null;  // id of the school shown on the properties page
+let renderToken = 0;       // identifies the latest render, so slower older ones can stop
 
 function stationIcon(modes, lines) {{
   const primaryMode = modes.length > 0 ? modes[0] : '';
@@ -459,12 +454,16 @@ function formatPrice(n) {{
   return '\\u00a3' + n.toLocaleString('en-GB');
 }}
 
+const UNRANKED = 1e9;
+function rankOf(s) {{ return parseInt(s.rank) || UNRANKED; }}
+
 // Rank-based green→yellow→red gradient
 const RANK_MIN = SCHOOLS.reduce((m, s) => Math.min(m, parseInt(s.rank) || 999), 999);
 const RANK_MAX = SCHOOLS.reduce((m, s) => Math.max(m, parseInt(s.rank) || 0), 0);
 
 function rankColor(rank) {{
-  const r = parseInt(rank) || 50;
+  const r = parseInt(rank);
+  if (!r) return '#64748b';
   const t = Math.max(0, Math.min(1, (r - RANK_MIN) / (RANK_MAX - RANK_MIN)));
   // green(76,175,80) → yellow(255,235,59) → red(244,67,54)
   let red, green, blue;
@@ -537,9 +536,9 @@ function initMainMap() {{
       <div class="popup-stat">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
       <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : 'N/A'}}${{s.att8_2025 != null ? ' &bull; Att8: ' + s.att8_2025 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
       <div class="popup-stat">${{s.location}} &bull; ${{s.postcode}}${{s.gender ? ' &bull; ' + s.gender : ''}}</div>
-      ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.name.replace(/'/g, "\\\\'") + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
+      ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
     `);
-    mainMarkers[s.name] = marker;
+    mainMarkers[s.id] = marker;
   }});
   updateMapMarkers();
 
@@ -573,20 +572,20 @@ function renderSidebar(visibleSchools) {{
 
   // Sort locations by best rank
   const locKeys = Object.keys(byLocation).sort((a, b) => {{
-    const bestA = Math.min(...byLocation[a].map(s => parseInt(s.rank) || 999));
-    const bestB = Math.min(...byLocation[b].map(s => parseInt(s.rank) || 999));
+    const bestA = Math.min(...byLocation[a].map(s => rankOf(s)));
+    const bestB = Math.min(...byLocation[b].map(s => rankOf(s)));
     return bestA - bestB;
   }});
 
   const container = document.getElementById('school-list');
   let html = '';
   locKeys.forEach(loc => {{
-    const schools = byLocation[loc].sort((a, b) => (parseInt(a.rank) || 999) - (parseInt(b.rank) || 999));
+    const schools = byLocation[loc].sort((a, b) => rankOf(a) - rankOf(b));
     html += `<div class="borough-group" data-borough="${{loc}}">`;
     html += `<div class="borough-title">${{loc}} (${{schools.length}})</div>`;
     schools.forEach(s => {{
-      html += `<div class="school-item" data-name="${{s.name.replace(/"/g, '&quot;')}}">
-        ${{s.gcse_pct_7_9 != null ? '<div class="rank-badge" style="background:' + rankColor(s.rank || 999) + '">' + s.gcse_pct_7_9 + '%</div>' : '<div class="rank-badge" style="background:#475569">-</div>'}}
+      html += `<div class="school-item" data-id="${{s.id}}">
+        ${{s.gcse_pct_7_9 != null ? '<div class="rank-badge" style="background:' + rankColor(s.rank) + '">' + s.gcse_pct_7_9 + '%</div>' : '<div class="rank-badge" style="background:#475569">-</div>'}}
         <div class="school-info">
           <div class="school-name">${{s.name}}</div>
           <div class="school-meta">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
@@ -595,26 +594,16 @@ function renderSidebar(visibleSchools) {{
     }});
     html += `</div>`;
   }});
-  container.innerHTML = html || '<div class="no-results">No schools visible. Zoom in or pan the map.</div>';
+  container.innerHTML = html || '<div class="no-results">No matching schools. Pan the map or change the search and filters.</div>';
 
   // Click to pan
   container.querySelectorAll('.school-item').forEach(el => {{
-    el.addEventListener('click', () => panToSchool(el.dataset.name));
+    el.addEventListener('click', () => panToSchool(el.dataset.id));
   }});
 }}
 
 function initSearchFilter() {{
-  document.getElementById('school-search').addEventListener('input', e => {{
-    const q = e.target.value.toLowerCase();
-    const container = document.getElementById('school-list');
-    container.querySelectorAll('.school-item').forEach(el => {{
-      el.style.display = el.dataset.name.toLowerCase().includes(q) ? '' : 'none';
-    }});
-    container.querySelectorAll('.borough-group').forEach(g => {{
-      const visible = g.querySelectorAll('.school-item:not([style*="display: none"])');
-      g.style.display = visible.length ? '' : 'none';
-    }});
-  }});
+  document.getElementById('school-search').addEventListener('input', updateSidebarFromMap);
 }}
 
 function applyFilters(schools) {{
@@ -639,9 +628,9 @@ function applyFilters(schools) {{
 }}
 
 function updateMapMarkers() {{
-  const filtered = new Set(applyFilters(SCHOOLS).map(s => s.name));
-  Object.entries(mainMarkers).forEach(([name, marker]) => {{
-    if (filtered.has(name)) {{
+  const filtered = new Set(applyFilters(SCHOOLS).map(s => s.id));
+  Object.entries(mainMarkers).forEach(([id, marker]) => {{
+    if (filtered.has(id)) {{
       if (!mainMap.hasLayer(marker)) mainMap.addLayer(marker);
     }} else {{
       if (mainMap.hasLayer(marker)) mainMap.removeLayer(marker);
@@ -650,28 +639,30 @@ function updateMapMarkers() {{
 }}
 
 function updateSidebarFromMap() {{
+  // A search covers every school; without one, list the schools in view
+  const query = document.getElementById('school-search').value.trim().toLowerCase();
   const bounds = mainMap.getBounds();
-  const visible = SCHOOLS.filter(s => bounds.contains([s.lat, s.lon]));
+  const visible = SCHOOLS.filter(s => query ? s.name.toLowerCase().includes(query) : bounds.contains([s.lat, s.lon]));
   const filtered = applyFilters(visible);
   renderSidebar(filtered);
 }}
 
-function panToSchool(name) {{
-  const marker = mainMarkers[name];
+function panToSchool(id) {{
+  const marker = mainMarkers[id];
   if (marker) {{
     mainMap.setView(marker.getLatLng(), 14);
     marker.openPopup();
   }}
-  showMainTransit(name);
+  showMainTransit(id);
 }}
 
-function showMainTransit(name) {{
+function showMainTransit(id) {{
   // Clear previous transit overlay
   mainTransitMarkers.forEach(m => mainMap.removeLayer(m));
   mainTransitMarkers = [];
   if (mainLineLayer) {{ mainMap.removeLayer(mainLineLayer); mainLineLayer = null; }}
 
-  const school = SCHOOLS.find(s => s.name === name);
+  const school = SCHOOLS.find(s => s.id === id);
   if (!school) return;
 
   // Find nearby line IDs
@@ -716,11 +707,11 @@ function showMainTransit(name) {{
 function initPropsPage() {{
   // Populate dropdown sorted by rank
   const select = document.getElementById('school-select');
-  const sorted = [...SCHOOLS].sort((a, b) => (parseInt(a.rank) || 999) - (parseInt(b.rank) || 999));
+  const sorted = [...SCHOOLS].sort((a, b) => rankOf(a) - rankOf(b));
   sorted.forEach(s => {{
     const opt = document.createElement('option');
-    opt.value = s.name;
-    opt.textContent = `#${{s.rank}} ${{s.name}}`;
+    opt.value = s.id;
+    opt.textContent = `${{s.rank ? '#' + s.rank : 'Unranked:'}} ${{s.name}} (${{s.location}})`;
     select.appendChild(opt);
   }});
 
@@ -746,13 +737,10 @@ function initPropsPage() {{
 
   // Handle hash navigation
   if (window.location.hash) {{
-    const name = decodeURIComponent(window.location.hash.slice(1));
-    const match = SCHOOLS.find(s => s.name === name);
-    if (match) {{
-      document.querySelectorAll('.tab-btn')[1].click();
-      select.value = match.name;
-      renderSchoolProperties(match.name);
-    }}
+    // Older links used the school name instead of its id
+    const key = decodeURIComponent(window.location.hash.slice(1));
+    const match = SCHOOLS.find(s => s.id === key) || SCHOOLS.find(s => s.name === key);
+    if (match) switchToProperties(match.id);
   }}
 }}
 
@@ -764,35 +752,30 @@ function initPropsMap() {{
   }}).addTo(propsMap);
 }}
 
-function switchToProperties(name) {{
+function switchToProperties(id) {{
+  currentSchool = id;  // set first, so opening the tab does not load the default school
   document.querySelectorAll('.tab-btn')[1].click();
-  document.getElementById('school-select').value = name;
-  window.location.hash = encodeURIComponent(name);
+  document.getElementById('school-select').value = id;
+  window.location.hash = encodeURIComponent(id);
   // Delay render to let tab become visible and map init
-  setTimeout(async () => {{
-    if (!propsMap) initPropsMap();
-    await renderSchoolProperties(name);
-  }}, 100);
+  setTimeout(() => renderSchoolProperties(id), 100);
 }}
 
 function applyPropertyFilters(props) {{
-  const minPrice = parseInt(document.getElementById('filter-min-price').value) || 0;
-  const maxPrice = parseInt(document.getElementById('filter-max-price').value) || Infinity;
-  const minBeds = parseInt(document.getElementById('filter-beds').value) || 0;
   const propType = document.getElementById('filter-type').value;
 
   return props.filter(p => {{
-    if (p.price == null || p.price < minPrice || p.price > maxPrice) return false;
-    if (p.bedrooms < minBeds) return false;
+    if (propType === 'Flat') return FLAT_TYPES.includes(p.property_type);
     if (propType && p.property_type !== propType) return false;
     return true;
   }});
 }}
 
-async function renderSchoolProperties(name) {{
-  currentSchool = name;
-  const school = SCHOOLS.find(s => s.name === name);
+async function renderSchoolProperties(id) {{
+  const school = SCHOOLS.find(s => s.id === id);
   if (!school) return;
+  currentSchool = id;
+  const token = ++renderToken;
 
   // Ensure map exists
   if (!propsMap) initPropsMap();
@@ -811,42 +794,10 @@ async function renderSchoolProperties(name) {{
     <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${{school.type || 'N/A'}}</span></div>
     <div class="stat"><span class="stat-label">Gender</span><span class="stat-value">${{school.gender || 'N/A'}}</span></div>
     ${{school.religion ? '<div class="stat"><span class="stat-label">Religion</span><span class="stat-value">' + school.religion + '</span></div>' : ''}}
-    ${{school.postcode ? '<a href="https://www.rightmove.co.uk/property-for-sale/search.html?searchLocation=' + encodeURIComponent(school.postcode) + '&radius=0.5&minBedrooms=' + RM_CONFIG.minBedrooms + '&minPrice=' + RM_CONFIG.minPrice + '&maxPrice=' + RM_CONFIG.maxPrice + '" target="_blank" rel="noopener" style="display:block;margin-top:8px;text-align:center;color:#38bdf8;font-size:13px;">View all on Rightmove &rarr;</a>' : ''}}
+    ${{school.postcode ? '<a href="https://www.rightmove.co.uk/property-for-sale/search.html?searchLocation=' + encodeURIComponent(school.postcode) + '&' + new URLSearchParams({{ radius: '0.5', ...searchFilters() }}) + '" target="_blank" rel="noopener" style="display:block;margin-top:8px;text-align:center;color:#38bdf8;font-size:13px;">View all on Rightmove &rarr;</a>' : ''}}
   </div>`;
 
-  // Show loading state
-  document.getElementById('result-count').textContent = 'Fetching from Rightmove...';
-  document.getElementById('props-list').innerHTML = '<div class="no-results">Fetching from Rightmove...</div>';
-
-  let rawProps;
-  try {{
-    rawProps = await fetchProperties(school);
-  }} catch (err) {{
-    console.error('Failed to fetch properties:', err);
-    document.getElementById('result-count').textContent = 'Error fetching properties';
-    document.getElementById('props-list').innerHTML = '<div class="no-results">Failed to load properties. ' + err.message + '</div>';
-    return;
-  }}
-
-  // Get and filter properties
-  let props = rawProps
-    .filter(p => p.latitude != null && p.longitude != null)
-    .map(p => ({{
-      ...p,
-      distance: haversineMiles(school.lat, school.lon, p.latitude, p.longitude)
-    }}));
-  props = applyPropertyFilters(props);
-  const sortBy = document.getElementById('sort-by').value;
-  if (sortBy === 'price-asc') props.sort((a, b) => (a.price || 0) - (b.price || 0));
-  else if (sortBy === 'price-desc') props.sort((a, b) => (b.price || 0) - (a.price || 0));
-  else if (sortBy === 'date-desc') props.sort((a, b) => (b.firstVisibleDate || '').localeCompare(a.firstVisibleDate || ''));
-  else if (sortBy === 'date-asc') props.sort((a, b) => (a.firstVisibleDate || '').localeCompare(b.firstVisibleDate || ''));
-  else if (sortBy === 'beds-desc') props.sort((a, b) => (b.bedrooms || 0) - (a.bedrooms || 0));
-  else props.sort((a, b) => a.distance - b.distance);
-
-  document.getElementById('result-count').textContent = `${{props.length}} properties found`;
-
-  // Update map
+  // Move the map to the school now; listings are added when they arrive
   propsMarkers.forEach(m => propsMap.removeLayer(m));
   propsMarkers = [];
 
@@ -854,23 +805,11 @@ async function renderSchoolProperties(name) {{
     icon: L.divIcon({{
       className: '',
       html: '<div style="background:#dc2626;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;white-space:nowrap;border:2px solid #fff;box-shadow:0 2px 4px rgba(0,0,0,.3);">' + school.name.split(' ').slice(0,3).join(' ') + '</div>',
+      iconSize: null,  // size to the label instead of Leaflet's 12px default
       iconAnchor: [40, 20]
     }})
   }}).addTo(propsMap);
   propsMarkers.push(schoolMarker);
-
-  const bounds = L.latLngBounds([[school.lat, school.lon]]);
-  const propMarkersByIdx = [];
-  props.forEach((p, idx) => {{
-    const m = L.circleMarker([p.latitude, p.longitude], {{
-      radius: 6, fillColor: '#2563eb', color: '#fff', weight: 1.5, fillOpacity: 0.8
-    }}).addTo(propsMap);
-    const popupImg = p.image_url ? `<img src="${{p.image_url}}" style="width:100%;max-width:200px;border-radius:4px;margin-bottom:6px;" loading="lazy">` : '';
-    m.bindPopup(`${{popupImg}}<b>${{p.price_display}}</b><br>${{p.address.replace(/\\n/g, ', ')}}<br>${{p.bedrooms}} bed &bull; ${{p.property_type}}<br><a href="${{p.url}}" target="_blank" rel="noopener" style="color:#38bdf8;">View on Rightmove &rarr;</a>`);
-    propsMarkers.push(m);
-    propMarkersByIdx[idx] = m;
-    bounds.extend([p.latitude, p.longitude]);
-  }});
 
   // Add transport lines (filtered to lines with at least one station within 1.5mi)
   if (propsLineLayer) {{
@@ -913,7 +852,6 @@ async function renderSchoolProperties(name) {{
       const lineStr = lines.join(', ');
       m.bindPopup(`<b>${{st.name}}</b><br>Mode: ${{modeStr}}<br>Lines: ${{lineStr}}<br>${{d.toFixed(2)}} mi from school`);
       propsMarkers.push(m);
-      bounds.extend([st.lat, st.lon]);
     }}
   }});
 
@@ -931,15 +869,60 @@ async function renderSchoolProperties(name) {{
       }}).addTo(propsMap);
       m.bindPopup(`<b>${{u.name}}</b><br>${{u.desc}}<br>${{d.toFixed(2)}} mi from school`);
       propsMarkers.push(m);
-      bounds.extend([u.lat, u.lon]);
     }}
   }});
 
-  if (props.length > 0) {{
-    propsMap.fitBounds(bounds.pad(0.1));
-  }} else {{
-    propsMap.setView([school.lat, school.lon], 14);
+  propsMap.setView([school.lat, school.lon], 14);
+
+  // Show loading state
+  document.getElementById('result-count').textContent = 'Fetching from Rightmove...';
+  document.getElementById('props-list').innerHTML = '<div class="no-results">Fetching from Rightmove...</div>';
+
+  let rawProps;
+  try {{
+    rawProps = await fetchProperties(school);
+  }} catch (err) {{
+    if (token !== renderToken) return;
+    console.error('Failed to fetch properties:', err);
+    document.getElementById('result-count').textContent = 'Error fetching properties';
+    document.getElementById('props-list').innerHTML = '<div class="no-results">Failed to load properties. ' + esc(err.message) + '</div>';
+    return;
   }}
+
+  if (token !== renderToken) return;  // another school or filter was chosen meanwhile
+
+  // Get and filter properties
+  let props = rawProps
+    .filter(p => p.latitude != null && p.longitude != null)
+    .map(p => ({{
+      ...p,
+      distance: haversineMiles(school.lat, school.lon, p.latitude, p.longitude)
+    }}));
+  props = applyPropertyFilters(props);
+  const sortBy = document.getElementById('sort-by').value;
+  if (sortBy === 'price-asc') props.sort((a, b) => (a.price || 0) - (b.price || 0));
+  else if (sortBy === 'price-desc') props.sort((a, b) => (b.price || 0) - (a.price || 0));
+  else if (sortBy === 'date-desc') props.sort((a, b) => (b.firstVisibleDate || '').localeCompare(a.firstVisibleDate || ''));
+  else if (sortBy === 'date-asc') props.sort((a, b) => (a.firstVisibleDate || '').localeCompare(b.firstVisibleDate || ''));
+  else if (sortBy === 'beds-desc') props.sort((a, b) => (b.bedrooms || 0) - (a.bedrooms || 0));
+  else props.sort((a, b) => a.distance - b.distance);
+
+  document.getElementById('result-count').textContent = `${{props.length}} properties found`;
+
+  const bounds = L.latLngBounds([[school.lat, school.lon]]);
+  const propMarkersByIdx = [];
+  props.forEach((p, idx) => {{
+    const m = L.circleMarker([p.latitude, p.longitude], {{
+      radius: 6, fillColor: '#2563eb', color: '#fff', weight: 1.5, fillOpacity: 0.8
+    }}).addTo(propsMap);
+    const popupImg = p.image_url ? `<img src="${{esc(p.image_url)}}" style="width:100%;max-width:200px;border-radius:4px;margin-bottom:6px;" loading="lazy">` : '';
+    m.bindPopup(`${{popupImg}}<b>${{esc(p.price_display || 'Price on request')}}</b><br>${{esc(p.address.replace(/\\n/g, ', '))}}<br>${{p.bedrooms ?? '?'}} bed &bull; ${{esc(p.property_type || 'Property')}}<br><a href="${{p.url}}" target="_blank" rel="noopener" style="color:#38bdf8;">View on Rightmove &rarr;</a>`);
+    propsMarkers.push(m);
+    propMarkersByIdx[idx] = m;
+    bounds.extend([p.latitude, p.longitude]);
+  }});
+
+  if (props.length > 0) propsMap.fitBounds(bounds.pad(0.1));
 
   // Render property cards
   const list = document.getElementById('props-list');
@@ -950,18 +933,18 @@ async function renderSchoolProperties(name) {{
 
   list.innerHTML = props.map((p, idx) => `
     <div class="prop-card" data-idx="${{idx}}">
-      ${{p.image_url ? '<img class="prop-thumb" src="' + p.image_url + '" loading="lazy" alt="">' : ''}}
+      ${{p.image_url ? '<img class="prop-thumb" src="' + esc(p.image_url) + '" loading="lazy" alt="">' : ''}}
       <div class="prop-body">
-        <span class="prop-price">${{p.price_display}}</span>
+        <span class="prop-price">${{esc(p.price_display || 'Price on request')}}</span>
         <span class="prop-distance">${{p.distance.toFixed(2)}} mi</span>
-        <div class="prop-address">${{p.address.replace(/\\n/g, ', ')}}</div>
+        <div class="prop-address">${{esc(p.address.replace(/\\n/g, ', '))}}</div>
         <div class="prop-details">
-          <span>${{p.bedrooms}} bed</span>
-          <span>${{p.bathrooms}} bath</span>
-          <span>${{p.property_type}}</span>
+          <span>${{p.bedrooms ?? '?'}} bed</span>
+          <span>${{p.bathrooms ?? '?'}} bath</span>
+          <span>${{esc(p.property_type || 'Property')}}</span>
           ${{p.firstVisibleDate ? '<span>Listed ' + new Date(p.firstVisibleDate).toLocaleDateString('en-GB', {{day:'numeric',month:'short',year:'numeric'}}) + '</span>' : ''}}
         </div>
-        ${{p.summary ? '<div class="prop-summary">' + p.summary.slice(0, 150) + (p.summary.length > 150 ? '...' : '') + '</div>' : ''}}
+        ${{p.summary ? '<div class="prop-summary">' + esc(p.summary.slice(0, 150)) + (p.summary.length > 150 ? '...' : '') + '</div>' : ''}}
         <a class="prop-link" href="${{p.url}}" target="_blank" rel="noopener">View on Rightmove &rarr;</a>
       </div>
     </div>

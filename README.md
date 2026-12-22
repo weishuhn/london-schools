@@ -22,3 +22,12 @@ curl 'https://dlv.tnl-parent-power.gcpp.io/2025?filterId=the-top-state-secondary
 I would like to mash up the data with research on the top family neighbourhoods in London. 
 
 As well as what properties are available near those schools:  https://github.com/scrapfly/scrapfly-scrapers/tree/main/rightmove-scraper
+
+## Property listings
+
+The dashboard reads Rightmove through a small Cloudflare Worker in `proxy/`, served at `london-schools-api.weishuhn.net`. It only answers requests from the GitHub Pages site and localhost.
+
+    cd proxy && npm install
+    npm test
+    npm run dev      # local
+    npm run deploy   # publish

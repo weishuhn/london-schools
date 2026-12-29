@@ -184,8 +184,8 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
         <select id="filter-ofsted" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
           <option value="">All Ofsted</option>
           <optgroup label="Older grades">
-            <option value="Outstanding">Outstanding</option>
-            <option value="Good">Good</option>
+            <option value="Outstanding">Outstanding (overall or education)</option>
+            <option value="Good">Good (overall or education)</option>
           </optgroup>
           <optgroup label="New report cards">
             <option value="card-expected">All areas expected or better</option>
@@ -368,12 +368,14 @@ function searchFilters() {{
 async function fetchProperties(school) {{
   if (!school.postcode) return [];
   const filters = searchFilters();
-  const cacheKey = school.id + '?' + new URLSearchParams(filters);
+  const type = document.getElementById('filter-type').value;
+  const cacheKey = school.id + '?' + new URLSearchParams({{ ...filters, type }});
   if (propertiesCache[cacheKey]) return propertiesCache[cacheKey];
 
   const locationIdentifier = await resolvePostcodeId(school.postcode);
   // Widen the search until there are enough homes, keeping the nearer ones already found
   const found = new Map();
+  let limitedTo = null;  // set when there were more homes than we fetch
   for (const radius of SEARCH_RADII) {{
     for (let index = 0; index < MAX_PER_RADIUS; index += PAGE_SIZE) {{
       const data = await callPropertyApi('/search', {{
@@ -381,12 +383,14 @@ async function fetchProperties(school) {{
       }});
       data.properties.forEach(p => {{ if (p.id) found.set(p.id, slimProperty(p)); }});
       const total = parseInt(String(data.resultCount).replace(/,/g, '')) || 0;
+      limitedTo = total > MAX_PER_RADIUS ? {{ radius, total }} : null;
       if (data.properties.length === 0 || index + PAGE_SIZE >= total) break;
     }}
-    if (found.size >= ENOUGH_RESULTS) break;
+    if (applyPropertyFilters([...found.values()], type).length >= ENOUGH_RESULTS) break;
   }}
 
   propertiesCache[cacheKey] = [...found.values()];
+  propertiesCache[cacheKey].limitedTo = limitedTo;
   return propertiesCache[cacheKey];
 }}
 
@@ -538,6 +542,7 @@ function ofstedDetails(school) {{
   const title = {{ card: 'Report card', overall: badge(o.rating, OFSTED_COLORS[o.rating]), areas: 'No overall grade' }}[o.kind];
   let html = stat('Ofsted', title, '(' + o.date + ')');
   if (o.areas) html += Object.entries(o.areas).map(([area, grade]) => stat('&nbsp;&nbsp;' + area, grade)).join('');
+  if (o.safeguarding_failed) html += '<div class="stat-detail" style="color:#fca5a5;">Did not meet safeguarding standards at this inspection.</div>';
   if (o.later_visit) html += `<div class="stat-detail">Later visit (${{o.later_visit.date}}): ${{o.later_visit.outcome}}</div>`;
   if (o.predecessor) html += '<div class="stat-detail">Inspected before the school became its current legal entity.</div>';
   return html;
@@ -547,9 +552,21 @@ function gcseNote() {{ return '(' + SOURCES.gcse_year + ')'; }}
 
 function signed(n) {{ return (n > 0 ? '+' : '') + n.toFixed(2); }}
 
+function trendMark(school) {{
+  const [mark, color] = {{ up: ['&#9650;', '#16a34a'], down: ['&#9660;', '#dc2626'], stable: ['&#9644;', '#94a3b8'] }}[school.alevel_trend] || [];
+  return mark ? ` <span style="color:${{color}};">${{mark}}</span>` : '';
+}}
+
+function trendNote(school) {{
+  const years = Object.keys(school.alevel_history).sort();
+  const label = y => y.slice(0, 4) + '/' + y.slice(4);
+  return years.length > 1 ? '(change since ' + label(years[0]) + ')' : '(' + label(years[0]) + ' only)';
+}}
+
 function firstChoiceRate(school) {{
   const a = school.admissions_data;
-  return a && a.first ? Math.round(100 * a.first_offers / a.first) : null;
+  // Almost no first choices means the school takes applications itself, outside the council's figures
+  return a && a.first > a.places / 10 ? Math.round(100 * a.first_offers / a.first) : null;
 }}
 
 function lastDistanceText(d) {{
@@ -566,7 +583,7 @@ function admissionsDetails(school) {{
   if (a) {{
     const rate = firstChoiceRate(school);
     html += stat('First choices offered', rate == null ? 'N/A' : rate + '%', '(' + SOURCES.admissions_year + ')');
-    html += `<div class="stat-detail">${{a.first}} put it first; ${{a.places}} places offered in total</div>`;
+    html += `<div class="stat-detail">${{rate == null ? 'Too few applications in the council figures' : a.first + ' put it first'}}; ${{a.places}} places offered in total</div>`;
   }}
   if (d) {{
     html += stat('Last distance', lastDistanceText(d), '(' + d.year + ')');
@@ -849,9 +866,7 @@ function switchToProperties(id) {{
   setTimeout(() => renderSchoolProperties(id), 100);
 }}
 
-function applyPropertyFilters(props) {{
-  const propType = document.getElementById('filter-type').value;
-
+function applyPropertyFilters(props, propType) {{
   return props.filter(p => {{
     if (propType === 'Flat') return FLAT_TYPES.includes(p.property_type);
     if (propType && p.property_type !== propType) return false;
@@ -877,7 +892,7 @@ async function renderSchoolProperties(id) {{
     ${{school.engmath_97 != null ? stat('English &amp; maths 7+', school.engmath_97 + '%', gcseNote()) : ''}}
     ${{school.att8 != null ? stat('Attainment 8', school.att8, gcseNote()) : ''}}
     ${{school.p8 != null ? stat('Progress 8', signed(school.p8), '(' + SOURCES.progress8_year + ')') + '<div class="stat-detail">Likely range ' + signed(school.p8_low) + ' to ' + signed(school.p8_high) + '; 0 is average</div>' : ''}}
-    ${{school.alevel_grade ? '<div class="stat"><span class="stat-label">A-level avg</span><span class="stat-value">' + school.alevel_grade + (school.alevel_trend === 'up' ? ' <span style="color:#16a34a;">&#9650;</span>' : school.alevel_trend === 'down' ? ' <span style="color:#dc2626;">&#9660;</span>' : ' <span style="color:#94a3b8;">&#9644;</span>') + ' <span style="font-size:11px;color:#94a3b8;">(4yr trend)</span></span></div>' : ''}}
+    ${{school.alevel_grade ? stat('A-level avg', school.alevel_grade + trendMark(school), trendNote(school)) : ''}}
     ${{admissionsDetails(school)}}
     <div class="stat"><span class="stat-label">Location</span><span class="stat-value">${{school.location}}</span></div>
     <div class="stat"><span class="stat-label">Postcode</span><span class="stat-value">${{school.postcode}}</span></div>
@@ -1000,7 +1015,7 @@ async function renderSchoolProperties(id) {{
       ...p,
       distance: haversineMiles(school.lat, school.lon, p.latitude, p.longitude)
     }}));
-  props = applyPropertyFilters(props);
+  props = applyPropertyFilters(props, document.getElementById('filter-type').value);
   const sortBy = document.getElementById('sort-by').value;
   if (sortBy === 'price-asc') props.sort((a, b) => (a.price || 0) - (b.price || 0));
   else if (sortBy === 'price-desc') props.sort((a, b) => (b.price || 0) - (a.price || 0));
@@ -1009,7 +1024,8 @@ async function renderSchoolProperties(id) {{
   else if (sortBy === 'beds-desc') props.sort((a, b) => (b.bedrooms || 0) - (a.bedrooms || 0));
   else props.sort((a, b) => a.distance - b.distance);
 
-  document.getElementById('result-count').textContent = `${{props.length}} properties found`;
+  document.getElementById('result-count').textContent = `${{props.length}} properties found`
+    + (rawProps.limitedTo ? `. Only the newest ${{MAX_PER_RADIUS}} of ${{rawProps.limitedTo.total}} within ${{rawProps.limitedTo.radius}} mi were checked; narrow the price or bedrooms to see others.` : '');
 
   const bounds = L.latLngBounds([[school.lat, school.lon]]);
   const propMarkersByIdx = [];

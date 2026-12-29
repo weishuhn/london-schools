@@ -39,6 +39,7 @@ def ofsted_row(**changes):
         "Inspection start date", *build.REPORT_CARD_AREAS, *build.OEIF_AREAS,
         "Latest OEIF overall effectiveness", "Inspection start date of latest OEIF graded inspection",
         "Does the latest OEIF graded inspection relate to the URN of the current school?",
+        "Safeguarding standards", "Latest OEIF safeguarding is effective?",
         "Date of latest ungraded inspection", "Ungraded inspection overall outcome")}
     return {**row, **changes}
 
@@ -75,6 +76,56 @@ class Ofsted(unittest.TestCase):
 
     def test_never_inspected(self):
         self.assertIsNone(build.parse_ofsted(ofsted_row()))
+
+
+    def test_safeguarding_failure_is_kept(self):
+        card = {"Inspection start date": "28/04/2026", "Inclusion": "Expected standard"}
+        failed = build.parse_ofsted(ofsted_row(**card, **{"Safeguarding standards": "Not met"}))
+        passed = build.parse_ofsted(ofsted_row(**card, **{"Safeguarding standards": "Met"}))
+        self.assertTrue(failed["safeguarding_failed"])
+        self.assertNotIn("safeguarding_failed", passed)
+
+
+def ks5_row(year, grade, points, cohort="A level"):
+    return {"disadvantage_status": "Total", "exam_cohort": cohort, "school_urn": "1", "time_period": year,
+            "aps_per_entry": points, "aps_per_entry_grade": grade}
+
+
+class ALevels(unittest.TestCase):
+    def test_uses_a_levels_not_all_academic_courses(self):
+        rows = [ks5_row("202425", "C-", "28.0", "Academic"), ks5_row("202425", "C", "30.0")]
+        self.assertEqual(build.summarise_ks5(rows)[1]["alevel_grade"], "C")
+
+    def test_hidden_grade_is_not_shown(self):
+        self.assertNotIn(1, build.summarise_ks5([ks5_row("202425", "c", "c")]))
+
+    def test_one_year_has_no_trend(self):
+        self.assertIsNone(build.summarise_ks5([ks5_row("202425", "B", "40")])[1]["alevel_trend"])
+
+    def test_trend_over_two_years(self):
+        rows = [ks5_row("202324", "C", "30"), ks5_row("202425", "B", "40")]
+        self.assertEqual(build.summarise_ks5(rows)[1]["alevel_trend"], "up")
+
+
+class Coverage(unittest.TestCase):
+    def test_which_schools_are_included(self):
+        def row(phase, status="Open", group="Academies", kind="Academy converter"):
+            return {"PhaseOfEducation (name)": phase, "EstablishmentStatus (name)": status,
+                    "EstablishmentTypeGroup (name)": group, "TypeOfEstablishment (name)": kind}
+        self.assertTrue(build.is_state_secondary(row("Secondary")))
+        self.assertTrue(build.is_state_secondary(row("All-through")))
+        self.assertTrue(build.is_state_secondary(row("Secondary", "Open, but proposed to close")))
+        self.assertTrue(build.is_state_secondary(row("Not applicable", group="Independent schools", kind="City technology college")))
+        self.assertFalse(build.is_state_secondary(row("Primary")))
+        self.assertFalse(build.is_state_secondary(row("Secondary", "Closed")))
+        self.assertFalse(build.is_state_secondary(row("Not applicable", group="Independent schools", kind="Other independent school")))
+
+
+class Ranking(unittest.TestCase):
+    def test_equal_figures_share_a_rank(self):
+        schools = [{"gcse_pct_7_9": v} for v in (50.0, 40.0, 40.0, 30.0)] + [{}]
+        build.add_ranks(schools)
+        self.assertEqual([s.get("rank") for s in schools], [1, 2, 2, 4, None])
 
 
 class LastDistance(unittest.TestCase):

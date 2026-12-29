@@ -148,21 +148,27 @@ def airy1830_to_wgs84(lat, lon):
     return lat, math.atan2(y2, x2)
 
 
+STATE_GROUPS = {"Academies", "Local authority maintained schools", "Free Schools"}
+
+
+def is_state_secondary(row):
+    """True for open state schools with secondary pupils, including all-through schools."""
+    if not row["EstablishmentStatus (name)"].startswith("Open"):  # also "Open, but proposed to close"
+        return False
+    if row["TypeOfEstablishment (name)"] == "City technology college":  # state-funded, listed as independent
+        return True
+    phase = row["PhaseOfEducation (name)"]
+    return ("Secondary" in phase or phase == "All-through") and row["EstablishmentTypeGroup (name)"] in STATE_GROUPS
+
+
 def load_gias():
     """Load open state secondary schools from GIAS CSV."""
     schools = {}
-    state_types = {
-        "Academies", "Local authority maintained schools", "Free Schools"
-    }
 
     with open(GIAS_CSV, encoding="latin-1") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            phase = row.get("PhaseOfEducation (name)", "")
-            status = row.get("EstablishmentStatus (name)", "")
-            group = row.get("EstablishmentTypeGroup (name)", "")
-
-            if "Secondary" not in phase or status != "Open" or group not in state_types:
+            if not is_state_secondary(row):
                 continue
 
             urn = row.get("URN", "").strip()
@@ -186,7 +192,7 @@ def load_gias():
                 "name": row.get("EstablishmentName", "").strip(),
                 "location": row.get("LA (name)", "").strip(),
                 "type": row.get("TypeOfEstablishment (name)", "").strip(),
-                "group": group,
+                "group": row["EstablishmentTypeGroup (name)"],
                 "gender": row.get("Gender (name)", "").strip(),
                 "religion": row.get("ReligiousCharacter (name)", "").strip() or None,
                 "sixth_form": row.get("OfficialSixthForm (name)", "").strip(),
@@ -210,7 +216,10 @@ def parse_ofsted(row):
     if row["Inclusion"] != "NULL":
         areas = {label: row[column] for column, label in REPORT_CARD_AREAS.items()
                  if row[column] not in ("NULL", "", "Not applicable")}
-        return {"kind": "card", "date": row["Inspection start date"], "areas": areas}
+        result = {"kind": "card", "date": row["Inspection start date"], "areas": areas}
+        if row["Safeguarding standards"] == "Not met":
+            result["safeguarding_failed"] = True
+        return result
 
     overall = row["Latest OEIF overall effectiveness"]
     result = None
@@ -226,6 +235,8 @@ def parse_ofsted(row):
     result["date"] = row["Inspection start date of latest OEIF graded inspection"]
     if row["Does the latest OEIF graded inspection relate to the URN of the current school?"] == "No":
         result["predecessor"] = True
+    if row["Latest OEIF safeguarding is effective?"] == "No":
+        result["safeguarding_failed"] = True
     add_later_visit(result, row)
     return result
 
@@ -244,9 +255,9 @@ def parse_date(text):
 
 
 def load_ofsted():
-    """Load the latest inspection outcome for each secondary school."""
+    """Load the latest inspection outcome for each school."""
     results = {}
-    current = {int(row["URN"]): row for row in read_csv(OFSTED_CSV) if row["Ofsted phase"] == "Secondary"}
+    current = {int(row["URN"]): row for row in read_csv(OFSTED_CSV)}
     for urn, row in current.items():
         result = parse_ofsted(row)
         if result:
@@ -255,7 +266,7 @@ def load_ofsted():
     with open(OFSTED_2024_CSV, encoding="latin-1") as f:
         for row in csv.DictReader(f):
             urn, rating = int(row["URN"]), OFSTED_LABELS.get(row["Overall effectiveness"])
-            if row["Ofsted phase"] != "Secondary" or not rating or urn in results:
+            if not rating or urn in results:
                 continue
             results[urn] = {"kind": "overall", "rating": rating, "date": row["Inspection start date"]}
             if urn in current:
@@ -360,67 +371,47 @@ def load_last_distance():
     return results
 
 
-def load_ks5():
-    """Load A-level performance data (4 years) from KS5 CSV."""
-    results = {}
-    if not KS5_CSV.exists():
-        return results
+def summarise_ks5(rows):
+    """Average A-level grade in the latest year for each school, and its trend."""
+    grades, points = {}, defaultdict(dict)
+    latest = ""
+    for row in rows:
+        # "Academic" also includes other courses, so use A levels alone
+        if row["disadvantage_status"] != "Total" or row["exam_cohort"] != "A level" or not row["school_urn"].isdigit():
+            continue
+        urn, year, average = int(row["school_urn"]), row["time_period"], number(row["aps_per_entry"])
+        latest = max(latest, year)
+        if average is None:  # hidden or not applicable
+            continue
+        points[urn][year] = round(average, 1)
+        grades[urn, year] = row["aps_per_entry_grade"]
 
-    with open(KS5_CSV, encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if row.get("disadvantage_status") != "Total":
-                continue
-            if row.get("exam_cohort") != "Academic":
-                continue
-            urn = row.get("school_urn", "").strip()
-            if not urn:
-                continue
-            try:
-                urn = int(urn)
-            except ValueError:
-                continue
-
-            tp = row.get("time_period", "")
-            aps = row.get("aps_per_entry", "")
-            grade = row.get("aps_per_entry_grade", "")
-
-            try:
-                aps = round(float(aps), 1)
-            except (ValueError, TypeError):
-                aps = None
-
-            if urn not in results:
-                results[urn] = {}
-            results[urn][tp] = {"aps": aps, "grade": grade}
-
-    # Compute summary per school: latest grade + trend
     summary = {}
-    for urn, years in results.items():
-        sorted_years = sorted(years.keys())
-        latest = years[sorted_years[-1]]
-        # Build APS history for trend
-        aps_history = {y: years[y]["aps"] for y in sorted_years if years[y]["aps"] is not None}
-
+    for urn, history in points.items():
+        if latest not in history:
+            continue
         trend = None
-        if len(aps_history) >= 2:
-            vals = [aps_history[y] for y in sorted(aps_history.keys())]
-            first, last = vals[0], vals[-1]
-            diff = last - first
-            if diff > 2:
-                trend = "up"
-            elif diff < -2:
-                trend = "down"
-            else:
-                trend = "stable"
-
+        if len(history) >= 2:
+            change = history[latest] - history[min(history)]
+            trend = "up" if change > 2 else "down" if change < -2 else "stable"
         summary[urn] = {
-            "alevel_grade": latest["grade"] if latest["grade"] not in ("", "z", "x") else None,
-            "alevel_aps": latest["aps"],
+            "alevel_grade": grades[urn, latest],
+            "alevel_aps": history[latest],
             "alevel_trend": trend,
-            "alevel_history": {y: years[y]["aps"] for y in sorted_years if years[y]["aps"] is not None},
+            "alevel_history": dict(sorted(history.items())),
         }
     return summary
+
+
+def add_ranks(schools):
+    """Rank schools, sorted by GCSE share, so that equal figures share a rank."""
+    previous = None
+    for position, school in enumerate((s for s in schools if s.get("gcse_pct_7_9") is not None), start=1):
+        if previous and previous["gcse_pct_7_9"] == school["gcse_pct_7_9"]:
+            school["rank"] = previous["rank"]
+        else:
+            school["rank"] = position
+        previous = school
 
 
 def main():
@@ -432,7 +423,7 @@ def main():
 
     ofsted = load_ofsted()
     ks4, sources = load_ks4()
-    ks5 = load_ks5()
+    ks5 = summarise_ks5(read_csv(KS5_CSV))
     admissions, admissions_year = load_admissions()
     last_distance = load_last_distance()
     sources["admissions_year"] = admissions_year
@@ -448,15 +439,8 @@ def main():
     for key in ("ofsted", "gcse_pct_7_9", "att8", "p8", "alevel_grade", "admissions_data", "last_distance"):
         print(f"  {key}: {sum(s.get(key) is not None for s in schools.values())} schools")
 
-    # Convert to sorted list
     result = sorted(schools.values(), key=lambda s: -(s.get("gcse_pct_7_9") or 0))
-
-    # Add rank based on GCSE %7-9
-    rank = 1
-    for s in result:
-        if s.get("gcse_pct_7_9") is not None:
-            s["rank"] = rank
-            rank += 1
+    add_ranks(result)
 
     OUTPUT.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     SOURCES_OUTPUT.write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")

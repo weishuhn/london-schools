@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a comprehensive dataset of all state secondary schools in England.
+"""Build datasets of the state and private secondary schools in England.
 
 Combines:
 - GIAS (Get Information About Schools) - school metadata, coordinates
@@ -32,6 +32,7 @@ KS5_CSV = RAW_DIR / "ks5_performance.csv"
 ADMISSIONS_CSV = RAW_DIR / "admissions.csv"
 LAST_DISTANCE_CSV = DATA_DIR / "last_distance_offered.csv"
 OUTPUT = DATA_DIR / "all_state_secondaries.json"
+PRIVATE_OUTPUT = DATA_DIR / "private_schools.json"
 SOURCES_OUTPUT = DATA_DIR / "data_sources.json"
 
 OFSTED_LABELS = {"1": "Outstanding", "2": "Good", "3": "Requires Improvement", "4": "Inadequate"}
@@ -54,6 +55,12 @@ OEIF_AREAS = {
     "Latest OEIF sixth form provision (where applicable)": "Sixth form",
 }
 METRES_PER_MILE = 1609.344
+
+# Very small private schools are mostly specialist or alternative provision
+MIN_PRIVATE_PUPILS = 50
+# DfE leaves out most International GCSEs, so below this many counted GCSEs per pupil
+# a private school's figure describes only a few of its exams
+MIN_GCSES_PER_PUPIL = 5
 
 
 def read_csv(path):
@@ -161,14 +168,55 @@ def is_state_secondary(row):
     return ("Secondary" in phase or phase == "All-through") and row["EstablishmentTypeGroup (name)"] in STATE_GROUPS
 
 
-def load_gias():
-    """Load open state secondary schools from GIAS CSV."""
+def is_private_secondary(row):
+    """True for open mainstream private schools that teach from age 13 or younger to 16 or older."""
+    if row["TypeOfEstablishment (name)"] != "Other independent school":
+        return False
+    if not row["EstablishmentStatus (name)"].startswith("Open"):
+        return False
+    low, high = number(row["StatutoryLowAge"]), number(row["StatutoryHighAge"])
+    if low is None or high is None or low > 13 or high < 16:
+        return False
+    pupils = number(row["NumberOfPupils"])
+    return pupils is None or pupils >= MIN_PRIVATE_PUPILS
+
+
+def website_url(text):
+    text = text.strip()
+    if not text:
+        return None
+    return text if text.lower().startswith(("http://", "https://")) else f"http://{text}"
+
+
+def private_details(row):
+    """Extra fields shown for private schools."""
+    return {
+        "private": True,
+        "ages": [int(row["StatutoryLowAge"]), int(row["StatutoryHighAge"])],
+        "boarding": row["Boarders (name)"] == "Boarding school",
+        "inspectorate": row["InspectorateName (name)"].strip() or None,
+        "website": website_url(row["SchoolWebsite"]),
+    }
+
+
+def private_results(ks4):
+    """Keep only the GCSE figure that is fair to a private school.
+
+    Attainment 8 and English and maths count a missing International GCSE as zero.
+    """
+    if ks4.get("gcse_pct_7_9") is None or ks4.get("gcses_per_pupil", 0) < MIN_GCSES_PER_PUPIL:
+        return {}
+    return {"gcse_pct_7_9": ks4["gcse_pct_7_9"]}
+
+
+def load_gias(is_included):
+    """Load the schools that is_included accepts from the GIAS CSV."""
     schools = {}
 
     with open(GIAS_CSV, encoding="latin-1") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if not is_state_secondary(row):
+            if not is_included(row):
                 continue
 
             urn = row.get("URN", "").strip()
@@ -203,6 +251,8 @@ def load_gias():
                 "lat": lat,
                 "lon": lon,
             }
+            if is_private_secondary(row):
+                schools[int(urn)].update(private_details(row))
     return schools
 
 
@@ -274,26 +324,33 @@ def load_ofsted():
     return results
 
 
-def gcse_share_7_to_9(rows):
-    """Percentage of GCSE grades at 7, 8 or 9 for each school.
+def gcse_results(rows):
+    """Percentage of GCSE grades at 7, 8 or 9, and GCSEs counted per pupil, for each school.
 
     Combined science is worth two GCSEs, so '76' is one grade 7 and one grade 6. The
     'Total exam entries' rows repeat the grade rows and must not be added to them. Where
     DfE hides the grades of a very small subject group, that group is left out.
     """
-    total, high = defaultdict(int), defaultdict(int)
+    total, high, pupils = defaultdict(int), defaultdict(int), {}
     for row in rows:
         qualification, grade = row["qualification_detailed"], row["grade"]
         if not qualification.startswith("GCSE (9-1) Full Course") or grade.startswith("Total"):
             continue
         urn, count = int(row["school_urn"]), int(row["number_achieving"])
+        pupils[urn] = number(row["pupil_count"])
         if "Double Award" in qualification:
             total[urn] += 2 * count
             high[urn] += count * sum(digit in "789" for digit in grade)
         else:
             total[urn] += count
             high[urn] += count * (grade in ("7", "8", "9"))
-    return {urn: round(100 * high[urn] / total[urn], 1) for urn in total if total[urn]}
+    results = {}
+    for urn in total:
+        if total[urn]:
+            results[urn] = {"gcse_pct_7_9": round(100 * high[urn] / total[urn], 1)}
+            if pupils[urn]:
+                results[urn]["gcses_per_pupil"] = total[urn] / pupils[urn]
+    return results
 
 
 def load_ks4():
@@ -322,8 +379,8 @@ def load_ks4():
             school["p8_high"] = number(row["progress8_upper_95_ci"])
 
     subject_rows = (row for row in read_csv(KS4_SUBJECT_CSV) if row["time_period"] == latest)
-    for urn, share in gcse_share_7_to_9(subject_rows).items():
-        results[urn]["gcse_pct_7_9"] = share
+    for urn, figures in gcse_results(subject_rows).items():
+        results[urn].update(figures)
 
     sources = {
         "gcse_year": academic_year(latest),
@@ -418,8 +475,9 @@ def main():
     if not KS4_CSV.exists():
         raise SystemExit("data/raw/ is empty. Run: uv run python 00_fetch_data.py")
 
-    schools = load_gias()
-    print(f"{len(schools)} open state secondary schools")
+    schools = load_gias(is_state_secondary)
+    private = load_gias(is_private_secondary)
+    print(f"{len(schools)} open state secondary schools and {len(private)} private schools")
 
     ofsted = load_ofsted()
     ks4, sources = load_ks4()
@@ -430,7 +488,7 @@ def main():
     sources["ofsted_as_at"] = json.loads(OFSTED_AS_AT.read_text())["as_at"]
 
     for urn, school in schools.items():
-        school.update(ks4.get(urn, {}))
+        school.update({k: v for k, v in ks4.get(urn, {}).items() if k != "gcses_per_pupil"})
         school.update(ks5.get(urn, {}))
         for key, data in (("ofsted", ofsted), ("admissions_data", admissions), ("last_distance", last_distance)):
             if urn in data:
@@ -439,10 +497,18 @@ def main():
     for key in ("ofsted", "gcse_pct_7_9", "att8", "p8", "alevel_grade", "admissions_data", "last_distance"):
         print(f"  {key}: {sum(s.get(key) is not None for s in schools.values())} schools")
 
+    for urn, school in private.items():
+        school.update(private_results(ks4.get(urn, {})))
+        school.update(ks5.get(urn, {}))
+    for key in ("gcse_pct_7_9", "alevel_grade", "website"):
+        print(f"  private {key}: {sum(s.get(key) is not None for s in private.values())} schools")
+
     result = sorted(schools.values(), key=lambda s: -(s.get("gcse_pct_7_9") or 0))
     add_ranks(result)
 
     OUTPUT.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    private_result = sorted(private.values(), key=lambda s: (-(s.get("alevel_aps") or 0), s["name"]))
+    PRIVATE_OUTPUT.write_text(json.dumps(private_result, ensure_ascii=False), encoding="utf-8")
     SOURCES_OUTPUT.write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {len(result)} schools to {OUTPUT} ({OUTPUT.stat().st_size:,} bytes): {sources}")
 

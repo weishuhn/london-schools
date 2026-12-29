@@ -13,25 +13,29 @@ FULL = "GCSE (9-1) Full Course"
 DOUBLE = "GCSE (9-1) Full Course (Double Award)"
 
 
-def grade_row(grade, count, qualification=FULL, urn="1"):
-    return {"school_urn": urn, "qualification_detailed": qualification, "grade": grade, "number_achieving": str(count)}
+def grade_row(grade, count, qualification=FULL, urn="1", pupils="z"):
+    return {"pupil_count": pupils, "school_urn": urn, "qualification_detailed": qualification, "grade": grade, "number_achieving": str(count)}
+
+
+def shares(rows):
+    return {urn: figures["gcse_pct_7_9"] for urn, figures in build.gcse_results(rows).items()}
 
 
 class GcseShare(unittest.TestCase):
     def test_total_row_is_not_counted_as_entries(self):
         rows = [grade_row("Total exam entries", 10), grade_row("9", 5), grade_row("4", 5)]
-        self.assertEqual(build.gcse_share_7_to_9(rows), {1: 50.0})
+        self.assertEqual(shares(rows), {1: 50.0})
 
     def test_combined_science_counts_as_two_gcses(self):
         # 76 is one grade 7 and one grade 6
-        self.assertEqual(build.gcse_share_7_to_9([grade_row("76", 10, DOUBLE)]), {1: 50.0})
+        self.assertEqual(shares([grade_row("76", 10, DOUBLE)]), {1: 50.0})
 
     def test_failed_and_missing_grades_stay_in_the_denominator(self):
         rows = [grade_row("9", 1), grade_row("U", 2), grade_row("X", 1)]
-        self.assertEqual(build.gcse_share_7_to_9(rows), {1: 25.0})
+        self.assertEqual(shares(rows), {1: 25.0})
 
     def test_other_qualifications_are_ignored(self):
-        self.assertEqual(build.gcse_share_7_to_9([grade_row("7", 3, "GCE AS level")]), {})
+        self.assertEqual(shares([grade_row("7", 3, "GCE AS level")]), {})
 
 
 def ofsted_row(**changes):
@@ -119,6 +123,38 @@ class Coverage(unittest.TestCase):
         self.assertFalse(build.is_state_secondary(row("Primary")))
         self.assertFalse(build.is_state_secondary(row("Secondary", "Closed")))
         self.assertFalse(build.is_state_secondary(row("Not applicable", group="Independent schools", kind="Other independent school")))
+
+
+class PrivateSchools(unittest.TestCase):
+    def row(self, low="11", high="18", pupils="500", kind="Other independent school", status="Open"):
+        return {"TypeOfEstablishment (name)": kind, "EstablishmentStatus (name)": status,
+                "StatutoryLowAge": low, "StatutoryHighAge": high, "NumberOfPupils": pupils}
+
+    def test_which_schools_are_included(self):
+        self.assertTrue(build.is_private_secondary(self.row()))
+        self.assertTrue(build.is_private_secondary(self.row(low="13")))
+        self.assertTrue(build.is_private_secondary(self.row(pupils="")))
+        self.assertFalse(build.is_private_secondary(self.row(low="3", high="13")))  # prep school
+        self.assertFalse(build.is_private_secondary(self.row(low="16")))  # sixth form only
+        self.assertFalse(build.is_private_secondary(self.row(pupils="20")))
+        self.assertFalse(build.is_private_secondary(self.row(status="Closed")))
+        self.assertFalse(build.is_private_secondary(self.row(kind="Other independent special school")))
+        self.assertFalse(build.is_private_secondary(self.row(kind="City technology college")))
+
+    def test_gcse_figure_needs_most_exams_counted(self):
+        def figures(entries):
+            return build.gcse_results([grade_row("9", entries, pupils="10")])[1]
+        self.assertEqual(build.private_results(figures(60)), {"gcse_pct_7_9": 100.0})
+        self.assertEqual(build.private_results(figures(10)), {})
+
+    def test_misleading_measures_are_dropped(self):
+        ks4 = {"gcse_pct_7_9": 90.0, "gcses_per_pupil": 8, "att8": 29.9, "engmath_97": 0.0}
+        self.assertEqual(build.private_results(ks4), {"gcse_pct_7_9": 90.0})
+
+    def test_website_gets_a_scheme(self):
+        self.assertEqual(build.website_url("www.a.org"), "http://www.a.org")
+        self.assertEqual(build.website_url("https://a.org"), "https://a.org")
+        self.assertIsNone(build.website_url(" "))
 
 
 class Ranking(unittest.TestCase):

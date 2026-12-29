@@ -22,6 +22,8 @@ def main():
         if not geocoded_file.exists():
             geocoded_file = DATA_DIR / "london_schools_geocoded.json"
         schools = load_json(geocoded_file)
+    # Private schools are kept apart so that they do not affect the state ranking
+    schools += load_json(DATA_DIR / "private_schools.json")
     # Filter out schools without coordinates
     schools = [s for s in schools if s.get("lat") and s.get("lon")]
     # School names are not unique, so the page looks schools up by id
@@ -180,6 +182,11 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
     <div class="sidebar-header">
       <h2>England Schools</h2>
       <input type="text" class="search-box" id="school-search" placeholder="Search schools...">
+      <select id="filter-sector" aria-label="State or private" style="width:100%;margin-top:6px;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
+        <option value="">State and private schools</option>
+        <option value="state">State schools only</option>
+        <option value="private">Private schools only (blue)</option>
+      </select>
       <div class="filter-row" style="display:flex;gap:6px;margin-top:6px;">
         <select id="filter-ofsted" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
           <option value="">All Ofsted</option>
@@ -476,6 +483,28 @@ function formatPrice(n) {{
 const UNRANKED = 1e9;
 function rankOf(s) {{ return parseInt(s.rank) || UNRANKED; }}
 
+// State schools by rank, then private schools by A-level results
+function compareSchools(a, b) {{
+  return (a.private ? 1 : 0) - (b.private ? 1 : 0) || rankOf(a) - rankOf(b)
+    || (b.alevel_aps || 0) - (a.alevel_aps || 0) || a.name.localeCompare(b.name);
+}}
+
+const PRIVATE_COLOR = '#0284c7';
+const PRIVATE_NO_GRADE = '#e2e8f0';
+const PRIVATE_APS = SCHOOLS.filter(s => s.private && s.alevel_aps != null).map(s => s.alevel_aps).sort((a, b) => b - a);
+
+// Dark blue for the best A-level averages to pale blue for the lowest, by position among private schools
+function privateColor(s) {{
+  if (s.alevel_aps == null) return PRIVATE_NO_GRADE;
+  const t = PRIVATE_APS.indexOf(s.alevel_aps) / Math.max(1, PRIVATE_APS.length - 1);
+  const mix = (from, to) => Math.round(from + (to - from) * t);
+  return `rgb(${{mix(23, 147)}},${{mix(37, 214)}},${{mix(120, 253)}})`;
+}}
+function privateTextColor(s) {{
+  return s.alevel_aps != null && PRIVATE_APS.indexOf(s.alevel_aps) < PRIVATE_APS.length / 2 ? '#fff' : '#0f172a';
+}}
+function schoolColor(s) {{ return s.private ? privateColor(s) : rankColor(s.rank); }}
+
 // Rank-based green→yellow→red gradient
 const RANK_MIN = SCHOOLS.reduce((m, s) => Math.min(m, parseInt(s.rank) || 999), 999);
 const RANK_MAX = SCHOOLS.reduce((m, s) => Math.max(m, parseInt(s.rank) || 0), 0);
@@ -592,6 +621,28 @@ function admissionsDetails(school) {{
   return html;
 }}
 
+function gcseDetails(school) {{
+  if (school.private && school.gcse_pct_7_9 == null) {{
+    return stat('GCSE 7-9', 'Not shown') + '<div class="stat-detail">Official figures are missing or leave out most of its exams, often because it uses International GCSEs. Ask the school.</div>';
+  }}
+  return stat('GCSE 7-9', school.gcse_pct_7_9 != null ? school.gcse_pct_7_9 + '%' : 'N/A', gcseNote());
+}}
+
+function privateDetails(school) {{
+  const record = 'https://get-information-schools.service.gov.uk/Establishments/Establishment/Details/' + school.urn;
+  return stat('Ages', school.ages[0] + '\u2013' + school.ages[1])
+    + stat('Boarding', school.boarding ? 'Yes' : 'No')
+    + stat('Inspected by', esc(school.inspectorate || 'N/A'))
+    + '<div class="stat-detail">Charges fees and runs its own admissions. '
+    + (school.website ? `<a href="${{esc(school.website)}}" target="_blank" rel="noopener">School website</a> &bull; ` : '')
+    + `<a href="${{record}}" target="_blank" rel="noopener">Government record</a></div>`;
+}}
+
+function rankBadge(s) {{
+  const text = s.private ? s.alevel_grade || '-' : s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : '-';
+  return `<div class="rank-badge" style="${{s.private ? 'color:' + privateTextColor(s) + ';' : ''}}background:${{s.private ? privateColor(s) : s.gcse_pct_7_9 != null ? rankColor(s.rank) : '#475569'}}">${{text}}</div>`;
+}}
+
 // --- Tab switching ---
 function initTabs() {{
   document.querySelectorAll('.tab-btn').forEach(btn => {{
@@ -629,16 +680,16 @@ function initMainMap() {{
   }}).addTo(mainMap);
 
   SCHOOLS.forEach(s => {{
-    const color = rankColor(s.rank);
+    const color = schoolColor(s);
     const marker = L.circleMarker([s.lat, s.lon], {{
-      radius: 8, fillColor: color, color: '#fff', weight: 2, fillOpacity: 0.9
+      radius: 8, fillColor: color, color: s.private && s.alevel_aps == null ? PRIVATE_COLOR : '#fff', weight: 2, fillOpacity: 0.9
     }});
     marker._schoolData = s;
 
     marker.bindPopup(`
       <div class="popup-title">${{s.name}}</div>
-      <div class="popup-stat">${{s.ofsted ? ofstedBadge(s) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
-      <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : 'N/A'}}${{s.att8 != null ? ' &bull; Att8: ' + s.att8 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+      <div class="popup-stat">${{s.private ? badge('Private', PRIVATE_COLOR) + ' &bull; ages ' + s.ages.join('\u2013') + ' &bull; ' : ''}}${{s.ofsted ? ofstedBadge(s) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
+      <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : s.private ? 'not shown' : 'N/A'}}${{s.att8 != null ? ' &bull; Att8: ' + s.att8 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
       ${{firstChoiceRate(s) != null ? '<div class="popup-stat">First choices offered: ' + firstChoiceRate(s) + '%' + (s.last_distance?.miles ? ' &bull; Last distance: ' + lastDistanceText(s.last_distance) : '') + '</div>' : ''}}
       <div class="popup-stat">${{s.location}} &bull; ${{s.postcode}}${{s.gender ? ' &bull; ' + s.gender : ''}}</div>
       ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
@@ -675,25 +726,22 @@ function renderSidebar(visibleSchools) {{
     byLocation[loc].push(s);
   }});
 
-  // Sort locations by best rank
-  const locKeys = Object.keys(byLocation).sort((a, b) => {{
-    const bestA = Math.min(...byLocation[a].map(s => rankOf(s)));
-    const bestB = Math.min(...byLocation[b].map(s => rankOf(s)));
-    return bestA - bestB;
-  }});
+  // Sort locations by their best school
+  Object.values(byLocation).forEach(schools => schools.sort(compareSchools));
+  const locKeys = Object.keys(byLocation).sort((a, b) => compareSchools(byLocation[a][0], byLocation[b][0]));
 
   const container = document.getElementById('school-list');
   let html = '';
   locKeys.forEach(loc => {{
-    const schools = byLocation[loc].sort((a, b) => rankOf(a) - rankOf(b));
+    const schools = byLocation[loc];
     html += `<div class="borough-group" data-borough="${{loc}}">`;
     html += `<div class="borough-title">${{loc}} (${{schools.length}})</div>`;
     schools.forEach(s => {{
       html += `<div class="school-item" data-id="${{s.id}}">
-        ${{s.gcse_pct_7_9 != null ? '<div class="rank-badge" style="background:' + rankColor(s.rank) + '">' + s.gcse_pct_7_9 + '%</div>' : '<div class="rank-badge" style="background:#475569">-</div>'}}
+        ${{rankBadge(s)}}
         <div class="school-info">
           <div class="school-name">${{s.name}}</div>
-          <div class="school-meta">${{s.ofsted ? ofstedBadge(s) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+          <div class="school-meta">${{s.private ? badge('Private', PRIVATE_COLOR) + ' ages ' + s.ages.join('\u2013') + ' ' : ''}}${{s.ofsted ? ofstedBadge(s) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
         </div>
       </div>`;
     }});
@@ -712,6 +760,7 @@ function initSearchFilter() {{
 }}
 
 function applyFilters(schools) {{
+  const sector = document.getElementById('filter-sector').value;
   const ofsted = document.getElementById('filter-ofsted').value;
   const admitsBoys = document.getElementById('filter-boys').checked;
   const admitsGirls = document.getElementById('filter-girls').checked;
@@ -719,6 +768,7 @@ function applyFilters(schools) {{
   const gcseMin = parseInt(document.getElementById('filter-gcse').value) || 0;
 
   return schools.filter(s => {{
+    if (sector && (sector === 'private') !== !!s.private) return false;
     if (ofsted && !matchesOfsted(s, ofsted)) return false;
     // Gender: Mixed admits both, Boys/Girls are single-gender
     const isBoys = s.gender === 'Boys' || s.gender === 'Mixed';
@@ -812,11 +862,11 @@ function showMainTransit(id) {{
 function initPropsPage() {{
   // Populate dropdown sorted by rank
   const select = document.getElementById('school-select');
-  const sorted = [...SCHOOLS].sort((a, b) => rankOf(a) - rankOf(b));
+  const sorted = [...SCHOOLS].sort(compareSchools);
   sorted.forEach(s => {{
     const opt = document.createElement('option');
     opt.value = s.id;
-    opt.textContent = `${{s.rank ? '#' + s.rank : 'Unranked:'}} ${{s.name}} (${{s.location}})`;
+    opt.textContent = `${{s.private ? 'Private:' : s.rank ? '#' + s.rank : 'Unranked:'}} ${{s.name}} (${{s.location}})`;
     select.appendChild(opt);
   }});
 
@@ -887,8 +937,8 @@ async function renderSchoolProperties(id) {{
   const card = document.getElementById('school-detail-card');
   card.innerHTML = `<div class="school-card">
     <h3>${{school.name}}</h3>
-    ${{ofstedDetails(school)}}
-    ${{stat('GCSE 7-9', school.gcse_pct_7_9 != null ? school.gcse_pct_7_9 + '%' : 'N/A', gcseNote())}}
+    ${{school.private ? privateDetails(school) : ofstedDetails(school)}}
+    ${{gcseDetails(school)}}
     ${{school.engmath_97 != null ? stat('English &amp; maths 7+', school.engmath_97 + '%', gcseNote()) : ''}}
     ${{school.att8 != null ? stat('Attainment 8', school.att8, gcseNote()) : ''}}
     ${{school.p8 != null ? stat('Progress 8', signed(school.p8), '(' + SOURCES.progress8_year + ')') + '<div class="stat-detail">Likely range ' + signed(school.p8_low) + ' to ' + signed(school.p8_high) + '; 0 is average</div>' : ''}}
@@ -1092,6 +1142,7 @@ document.addEventListener('DOMContentLoaded', () => {{
 
   // Filter controls — update both map markers and sidebar
   function onFilterChange() {{ updateMapMarkers(); updateSidebarFromMap(); }}
+  document.getElementById('filter-sector').addEventListener('change', onFilterChange);
   document.getElementById('filter-ofsted').addEventListener('change', onFilterChange);
   document.getElementById('filter-boys').addEventListener('change', onFilterChange);
   document.getElementById('filter-girls').addEventListener('change', onFilterChange);
@@ -1105,7 +1156,8 @@ document.addEventListener('DOMContentLoaded', () => {{
   document.getElementById('data-note').innerHTML =
     `GCSE results: ${{SOURCES.gcse_year}}${{SOURCES.gcse_provisional ? ' (provisional)' : ''}}. Progress 8: ${{SOURCES.progress8_year}}, the last year published. `
     + `Ofsted: as at ${{SOURCES.ofsted_as_at}}. Admissions: September ${{SOURCES.admissions_year}} entry. `
-    + 'Last distances come from 13 London boroughs. They change every year and do not guarantee a place.';
+    + 'Last distances come from 13 London boroughs. They change every year and do not guarantee a place. '
+    + 'Private schools are blue, darker for better A-level results and white where there is no A-level figure. They are not ranked. Ofsted and minimum GCSE filters hide those without a figure. Schools with under 50 pupils are left out.';
 
   initPropsPage();
 }});

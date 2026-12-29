@@ -28,6 +28,9 @@ def main():
     for i, s in enumerate(schools):
         s["id"] = str(s.get("urn") or f"n{i}")
 
+    # Years and dates of the published figures, shown next to them on the page
+    sources = load_json(DATA_DIR / "data_sources.json")
+
     # Load stations
     stations_file = DATA_DIR / "london_stations.json"
     stations = load_json(stations_file) if stations_file.exists() else []
@@ -43,12 +46,12 @@ def main():
     stations_json = json.dumps(stations, ensure_ascii=False)
     lines_json = json.dumps(lines_geojson, ensure_ascii=False)
 
-    html = build_html(schools_json, stations_json, lines_json)
+    html = build_html(schools_json, stations_json, lines_json, json.dumps(sources))
     OUTPUT.write_text(html, encoding="utf-8")
     print(f"Written to {OUTPUT} ({len(html):,} bytes)")
 
 
-def build_html(schools_json, stations_json, lines_json):
+def build_html(schools_json, stations_json, lines_json, sources_json):
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -113,6 +116,10 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 .prop-summary {{ font-size:12px; color:#64748b; margin-top:6px; line-height:1.4; }}
 .prop-link {{ display:inline-block; margin-top:8px; font-size:12px; color:#38bdf8; text-decoration:none; }}
 .prop-link:hover {{ text-decoration:underline; }}
+.data-note {{ padding:12px 16px; font-size:11px; line-height:1.5; color:#94a3b8; }}
+.stat-note {{ font-size:11px; color:#94a3b8; font-weight:400; }}
+.stat-detail {{ font-size:11px; color:#94a3b8; line-height:1.5; padding:0 0 4px; }}
+.stat-detail a {{ color:#38bdf8; }}
 .no-results {{ text-align:center; padding:40px; color:#64748b; }}
 
 /* Scrollbar */
@@ -174,10 +181,16 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
       <h2>England Schools</h2>
       <input type="text" class="search-box" id="school-search" placeholder="Search schools...">
       <div class="filter-row" style="display:flex;gap:6px;margin-top:6px;">
-        <select id="filter-ofsted" style="flex:1;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
+        <select id="filter-ofsted" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
           <option value="">All Ofsted</option>
-          <option value="Outstanding">Outstanding</option>
-          <option value="Good">Good</option>
+          <optgroup label="Older grades">
+            <option value="Outstanding">Outstanding</option>
+            <option value="Good">Good</option>
+          </optgroup>
+          <optgroup label="New report cards">
+            <option value="card-expected">All areas expected or better</option>
+            <option value="card-strong">Mostly strong or better</option>
+          </optgroup>
         </select>
         <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
           <input type="checkbox" id="filter-boys" checked style="accent-color:#38bdf8;"> Boys
@@ -185,7 +198,7 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
         <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
           <input type="checkbox" id="filter-girls" checked style="accent-color:#38bdf8;"> Girls
         </label>
-        <select id="filter-admissions" style="flex:1;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
+        <select id="filter-admissions" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
           <option value="">All Admissions</option>
           <option value="Non-selective">Non-selective</option>
           <option value="Selective">Selective</option>
@@ -193,11 +206,12 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
       </div>
       <div class="filter-row" style="display:flex;gap:6px;margin-top:4px;align-items:center;">
         <label style="font-size:11px;color:#94a3b8;white-space:nowrap;">GCSE 7-9 min:</label>
-        <input type="range" id="filter-gcse" min="0" max="80" value="0" style="flex:1;">
+        <input type="range" id="filter-gcse" min="0" max="100" value="0" style="flex:1;">
         <span id="filter-gcse-val" style="font-size:11px;color:#94a3b8;min-width:30px;">0%</span>
       </div>
     </div>
     <div id="school-list"></div>
+    <div class="data-note" id="data-note"></div>
   </div>
   <div id="main-map"></div>
 </div>
@@ -253,6 +267,7 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 
 <script>
 const SCHOOLS = {schools_json};
+const SOURCES = {sources_json};
 const STATIONS = {stations_json};
 const LINES = {lines_json};
 
@@ -481,11 +496,83 @@ function rankColor(rank) {{
   return `rgb(${{red}},${{green}},${{blue}})`;
 }}
 
-function ofstedBadge(rating) {{
-  if (!rating) return '';
-  const colors = {{ 'Outstanding': '#16a34a', 'Good': '#2563eb', 'Requires Improvement': '#d97706', 'Inadequate': '#dc2626' }};
-  const bg = colors[rating] || '#64748b';
-  return `<span style="display:inline-block;background:${{bg}};color:#fff;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;">${{rating}}</span>`;
+const OFSTED_COLORS = {{ 'Outstanding': '#16a34a', 'Good': '#2563eb', 'Requires Improvement': '#b45309', 'Inadequate': '#dc2626' }};
+const CARD_GRADES = ['Exceptional', 'Strong standard', 'Expected standard', 'Needs attention', 'Urgent improvement'];
+
+function badge(text, color) {{
+  return `<span style="display:inline-block;background:${{color}};color:#fff;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;">${{text}}</span>`;
+}}
+
+// Report cards have no overall grade, so they are summarised by counting areas
+function cardSummary(areas) {{
+  const grades = Object.values(areas);
+  return CARD_GRADES.map(g => [grades.filter(x => x === g).length, g.replace(' standard', '').toLowerCase()])
+    .filter(([n]) => n).map(([n, g]) => n + ' ' + g).join(', ');
+}}
+
+function ofstedBadge(school) {{
+  const o = school.ofsted;
+  if (!o) return '';
+  if (o.kind === 'card') return badge('Report card: ' + cardSummary(o.areas), '#475569');
+  if (!o.rating) return '';
+  return badge(o.kind === 'areas' ? 'Education: ' + o.rating : o.rating, OFSTED_COLORS[o.rating]);
+}}
+
+function matchesOfsted(school, wanted) {{
+  const o = school.ofsted;
+  if (!o) return false;
+  if (!wanted.startsWith('card-')) return o.rating === wanted;
+  if (o.kind !== 'card') return false;
+  const levels = Object.values(o.areas).map(g => CARD_GRADES.indexOf(g));
+  if (wanted === 'card-expected') return levels.every(l => l <= 2);
+  return levels.filter(l => l <= 1).length > levels.length / 2;
+}}
+
+function stat(label, value, note) {{
+  return `<div class="stat"><span class="stat-label">${{label}}</span><span class="stat-value">${{value}}${{note ? ' <span class="stat-note">' + note + '</span>' : ''}}</span></div>`;
+}}
+
+function ofstedDetails(school) {{
+  const o = school.ofsted;
+  if (!o) return stat('Ofsted', 'No graded inspection found');
+  const title = {{ card: 'Report card', overall: badge(o.rating, OFSTED_COLORS[o.rating]), areas: 'No overall grade' }}[o.kind];
+  let html = stat('Ofsted', title, '(' + o.date + ')');
+  if (o.areas) html += Object.entries(o.areas).map(([area, grade]) => stat('&nbsp;&nbsp;' + area, grade)).join('');
+  if (o.later_visit) html += `<div class="stat-detail">Later visit (${{o.later_visit.date}}): ${{o.later_visit.outcome}}</div>`;
+  if (o.predecessor) html += '<div class="stat-detail">Inspected before the school became its current legal entity.</div>';
+  return html;
+}}
+
+function gcseNote() {{ return '(' + SOURCES.gcse_year + ')'; }}
+
+function signed(n) {{ return (n > 0 ? '+' : '') + n.toFixed(2); }}
+
+function firstChoiceRate(school) {{
+  const a = school.admissions_data;
+  return a && a.first ? Math.round(100 * a.first_offers / a.first) : null;
+}}
+
+function lastDistanceText(d) {{
+  if (d.outcome === 'all_offered') return 'None: all applicants offered';
+  if (d.outcome === 'no_cutoff') return 'No cut-off applied';
+  if (d.outcome === 'other') return 'Not set by distance alone';
+  const low = Math.min(...d.miles), high = Math.max(...d.miles);
+  return low === high ? low.toFixed(2) + ' mi' : low.toFixed(2) + '\u2013' + high.toFixed(2) + ' mi';
+}}
+
+function admissionsDetails(school) {{
+  const a = school.admissions_data, d = school.last_distance;
+  let html = '';
+  if (a) {{
+    const rate = firstChoiceRate(school);
+    html += stat('First choices offered', rate == null ? 'N/A' : rate + '%', '(' + SOURCES.admissions_year + ')');
+    html += `<div class="stat-detail">${{a.first}} put it first; ${{a.places}} places offered in total</div>`;
+  }}
+  if (d) {{
+    html += stat('Last distance', lastDistanceText(d), '(' + d.year + ')');
+    html += `<div class="stat-detail">${{d.note ? esc(d.note) + '. ' : ''}}<a href="${{esc(d.source)}}" target="_blank" rel="noopener">Council source</a></div>`;
+  }}
+  return html;
 }}
 
 // --- Tab switching ---
@@ -533,8 +620,9 @@ function initMainMap() {{
 
     marker.bindPopup(`
       <div class="popup-title">${{s.name}}</div>
-      <div class="popup-stat">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
-      <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : 'N/A'}}${{s.att8_2025 != null ? ' &bull; Att8: ' + s.att8_2025 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+      <div class="popup-stat">${{s.ofsted ? ofstedBadge(s) + ' &bull; ' : ''}}${{s.rank ? '#' + s.rank + ' &bull; ' : ''}}${{s.pupils ? s.pupils + ' pupils' : ''}}</div>
+      <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : 'N/A'}}${{s.att8 != null ? ' &bull; Att8: ' + s.att8 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+      ${{firstChoiceRate(s) != null ? '<div class="popup-stat">First choices offered: ' + firstChoiceRate(s) + '%' + (s.last_distance?.miles ? ' &bull; Last distance: ' + lastDistanceText(s.last_distance) : '') + '</div>' : ''}}
       <div class="popup-stat">${{s.location}} &bull; ${{s.postcode}}${{s.gender ? ' &bull; ' + s.gender : ''}}</div>
       ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
     `);
@@ -588,7 +676,7 @@ function renderSidebar(visibleSchools) {{
         ${{s.gcse_pct_7_9 != null ? '<div class="rank-badge" style="background:' + rankColor(s.rank) + '">' + s.gcse_pct_7_9 + '%</div>' : '<div class="rank-badge" style="background:#475569">-</div>'}}
         <div class="school-info">
           <div class="school-name">${{s.name}}</div>
-          <div class="school-meta">${{s.ofsted_rating ? ofstedBadge(s.ofsted_rating) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
+          <div class="school-meta">${{s.ofsted ? ofstedBadge(s) + ' ' : ''}}${{s.alevel_grade ? 'A-lev: ' + s.alevel_grade + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
         </div>
       </div>`;
     }});
@@ -614,7 +702,7 @@ function applyFilters(schools) {{
   const gcseMin = parseInt(document.getElementById('filter-gcse').value) || 0;
 
   return schools.filter(s => {{
-    if (ofsted && s.ofsted_rating !== ofsted) return false;
+    if (ofsted && !matchesOfsted(s, ofsted)) return false;
     // Gender: Mixed admits both, Boys/Girls are single-gender
     const isBoys = s.gender === 'Boys' || s.gender === 'Mixed';
     const isGirls = s.gender === 'Girls' || s.gender === 'Mixed';
@@ -784,10 +872,13 @@ async function renderSchoolProperties(id) {{
   const card = document.getElementById('school-detail-card');
   card.innerHTML = `<div class="school-card">
     <h3>${{school.name}}</h3>
-    ${{school.ofsted_rating ? '<div class="stat"><span class="stat-label">Ofsted</span><span class="stat-value">' + ofstedBadge(school.ofsted_rating) + (school.ofsted_date ? ' <span style="font-size:11px;color:#94a3b8;">(' + school.ofsted_date + ')</span>' : '') + '</span></div>' : ''}}
-    <div class="stat"><span class="stat-label">GCSE 7-9</span><span class="stat-value">${{school.gcse_pct_7_9 != null ? school.gcse_pct_7_9 + '%' : 'N/A'}}</span></div>
-    ${{school.att8_2025 != null ? '<div class="stat"><span class="stat-label">Attainment 8</span><span class="stat-value">' + school.att8_2025 + '</span></div>' : ''}}
+    ${{ofstedDetails(school)}}
+    ${{stat('GCSE 7-9', school.gcse_pct_7_9 != null ? school.gcse_pct_7_9 + '%' : 'N/A', gcseNote())}}
+    ${{school.engmath_97 != null ? stat('English &amp; maths 7+', school.engmath_97 + '%', gcseNote()) : ''}}
+    ${{school.att8 != null ? stat('Attainment 8', school.att8, gcseNote()) : ''}}
+    ${{school.p8 != null ? stat('Progress 8', signed(school.p8), '(' + SOURCES.progress8_year + ')') + '<div class="stat-detail">Likely range ' + signed(school.p8_low) + ' to ' + signed(school.p8_high) + '; 0 is average</div>' : ''}}
     ${{school.alevel_grade ? '<div class="stat"><span class="stat-label">A-level avg</span><span class="stat-value">' + school.alevel_grade + (school.alevel_trend === 'up' ? ' <span style="color:#16a34a;">&#9650;</span>' : school.alevel_trend === 'down' ? ' <span style="color:#dc2626;">&#9660;</span>' : ' <span style="color:#94a3b8;">&#9644;</span>') + ' <span style="font-size:11px;color:#94a3b8;">(4yr trend)</span></span></div>' : ''}}
+    ${{admissionsDetails(school)}}
     <div class="stat"><span class="stat-label">Location</span><span class="stat-value">${{school.location}}</span></div>
     <div class="stat"><span class="stat-label">Postcode</span><span class="stat-value">${{school.postcode}}</span></div>
     <div class="stat"><span class="stat-label">Pupils</span><span class="stat-value">${{school.pupils || 'N/A'}}</span></div>
@@ -810,6 +901,17 @@ async function renderSchoolProperties(id) {{
     }})
   }}).addTo(propsMap);
   propsMarkers.push(schoolMarker);
+
+  // Last distance offered: one circle, or the smallest and largest where it varies by ability band
+  const lastMiles = school.last_distance?.miles;
+  if (lastMiles) {{
+    new Set([Math.min(...lastMiles), Math.max(...lastMiles)]).forEach(miles => {{
+      const circle = L.circle([school.lat, school.lon], {{
+        radius: miles * 1609.344, color: '#dc2626', weight: 2, dashArray: '6 6', fillOpacity: 0.04, interactive: false
+      }}).addTo(propsMap);
+      propsMarkers.push(circle);
+    }});
+  }}
 
   // Add transport lines (filtered to lines with at least one station within 1.5mi)
   if (propsLineLayer) {{
@@ -983,6 +1085,11 @@ document.addEventListener('DOMContentLoaded', () => {{
     document.getElementById('filter-gcse-val').textContent = gcseSlider.value + '%';
     onFilterChange();
   }});
+
+  document.getElementById('data-note').innerHTML =
+    `GCSE results: ${{SOURCES.gcse_year}}${{SOURCES.gcse_provisional ? ' (provisional)' : ''}}. Progress 8: ${{SOURCES.progress8_year}}, the last year published. `
+    + `Ofsted: as at ${{SOURCES.ofsted_as_at}}. Admissions: September ${{SOURCES.admissions_year}} entry. `
+    + 'Last distances come from 13 London boroughs. They change every year and do not guarantee a place.';
 
   initPropsPage();
 }});

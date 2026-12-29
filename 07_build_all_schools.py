@@ -3,23 +3,75 @@
 
 Combines:
 - GIAS (Get Information About Schools) - school metadata, coordinates
-- Ofsted ratings CSV - inspection outcomes
-- KS4 XLSX - GCSE results (% grades 7-9)
+- Ofsted - report cards and older graded inspections
+- DfE Key Stage 4 - GCSE results, Attainment 8, Progress 8
+- DfE 16-18 - A-level results
+- DfE admissions - applications and offers
+- data/last_distance_offered.csv - last distance offered, copied by hand from council documents
+
+Run 00_fetch_data.py first to download the DfE and Ofsted files to data/raw/.
 """
 
 import csv
 import json
 import math
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 DATA_DIR = Path("data")
 GIAS_CSV = DATA_DIR / "gias_all.csv"
-OFSTED_CSV = DATA_DIR / "ofsted_schools.csv"
-KS4_XLSX = DATA_DIR / "ks4_2024.xlsx"
+RAW_DIR = DATA_DIR / "raw"
+OFSTED_CSV = RAW_DIR / "ofsted.csv"
+OFSTED_AS_AT = RAW_DIR / "ofsted_as_at.json"
+# July 2024 file: the current one leaves out graded inspections from before September 2019
+OFSTED_2024_CSV = DATA_DIR / "ofsted_schools.csv"
+KS4_CSV = RAW_DIR / "ks4_performance.csv"
+KS4_SUBJECT_CSV = RAW_DIR / "ks4_subject_grades.csv"
+KS5_CSV = RAW_DIR / "ks5_performance.csv"
+ADMISSIONS_CSV = RAW_DIR / "admissions.csv"
+LAST_DISTANCE_CSV = DATA_DIR / "last_distance_offered.csv"
 OUTPUT = DATA_DIR / "all_state_secondaries.json"
+SOURCES_OUTPUT = DATA_DIR / "data_sources.json"
 
 OFSTED_LABELS = {"1": "Outstanding", "2": "Good", "3": "Requires Improvement", "4": "Inadequate"}
+
+# Column in Ofsted's file -> label on the page
+REPORT_CARD_AREAS = {
+    "Inclusion": "Inclusion",
+    "Curriculum and teaching": "Curriculum and teaching",
+    "Achievement": "Achievement",
+    "Attendance and behaviour": "Attendance and behaviour",
+    "Personal development and wellbeing": "Personal development",
+    "Post-16 provision (where applicable)": "Sixth form",
+    "Leadership and governance": "Leadership",
+}
+OEIF_AREAS = {
+    "Latest OEIF quality of education": "Quality of education",
+    "Latest OEIF behaviour and attitudes": "Behaviour",
+    "Latest OEIF personal development": "Personal development",
+    "Latest OEIF effectiveness of leadership and management": "Leadership",
+    "Latest OEIF sixth form provision (where applicable)": "Sixth form",
+}
+METRES_PER_MILE = 1609.344
+
+
+def read_csv(path):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        yield from csv.DictReader(f)
+
+
+def number(value):
+    """Convert a DfE value to a float; suppressed and missing values are letters such as 'z'."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def academic_year(time_period):
+    """'202526' -> '2025/26'"""
+    return f"{time_period[:4]}/{time_period[4:]}"
 
 
 def osgb36_to_wgs84(easting, northing):
@@ -148,87 +200,163 @@ def load_gias():
     return schools
 
 
+def parse_ofsted(row):
+    """Return the latest graded inspection as one of three kinds, or None.
+
+    card:    report card, since November 2025. Grades by area and no overall grade.
+    overall: older inspection with an overall grade.
+    areas:   September 2024 to November 2025. Grades by area; quality of education leads.
+    """
+    if row["Inclusion"] != "NULL":
+        areas = {label: row[column] for column, label in REPORT_CARD_AREAS.items()
+                 if row[column] not in ("NULL", "", "Not applicable")}
+        return {"kind": "card", "date": row["Inspection start date"], "areas": areas}
+
+    overall = row["Latest OEIF overall effectiveness"]
+    result = None
+    if overall in OFSTED_LABELS:
+        result = {"kind": "overall", "rating": OFSTED_LABELS[overall]}
+    elif overall == "Not judged":
+        areas = {label: OFSTED_LABELS[row[column]] for column, label in OEIF_AREAS.items()
+                 if row[column] in OFSTED_LABELS}
+        result = {"kind": "areas", "rating": areas.get("Quality of education"), "areas": areas}
+    if result is None:
+        return None
+
+    result["date"] = row["Inspection start date of latest OEIF graded inspection"]
+    if row["Does the latest OEIF graded inspection relate to the URN of the current school?"] == "No":
+        result["predecessor"] = True
+    add_later_visit(result, row)
+    return result
+
+
+def add_later_visit(result, row):
+    """Add an ungraded inspection if it came after the graded one."""
+    outcome, date = row["Ungraded inspection overall outcome"], row["Date of latest ungraded inspection"]
+    if outcome in ("NULL", "") or date in ("NULL", ""):
+        return
+    if parse_date(date) > parse_date(result["date"]):
+        result["later_visit"] = {"outcome": outcome.removesuffix(" - S5 Next"), "date": date}
+
+
+def parse_date(text):
+    return datetime.strptime(text, "%d/%m/%Y")
+
+
 def load_ofsted():
-    """Load Ofsted ratings indexed by URN."""
-    ratings = {}
-    with open(OFSTED_CSV, encoding="latin-1") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if row.get("Ofsted phase", "") != "Secondary":
-                continue
-            urn = row.get("URN", "").strip()
-            if not urn:
-                continue
-            rating_num = row.get("Overall effectiveness", "").strip()
-            ratings[int(urn)] = {
-                "ofsted_rating": OFSTED_LABELS.get(rating_num),
-                "ofsted_date": row.get("Inspection start date", "").strip(),
-            }
-    return ratings
-
-
-KS4_API_CSV = DATA_DIR / "ks4_2025_api.csv"
-KS5_CSV = DATA_DIR / "ks5_performance.csv"
-
-
-def load_ks4_subject():
-    """Compute GCSE % grades 7-9 per school from KS4 subject-level XLSX (2023/24)."""
-    import openpyxl
-
-    wb = openpyxl.load_workbook(KS4_XLSX, read_only=True)
-    ws = wb["Institution_results"]
-
-    school_grades = defaultdict(lambda: {"total": 0, "high": 0})
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        urn, qual = row[0], row[4]
-        grade, entries = row[10], row[12]
-
-        if not isinstance(urn, (int, float)) or urn is None:
-            continue
-        if qual != "GCSE (9-1) Full Course":
-            continue
-        if not isinstance(entries, (int, float)) or entries <= 0:
-            continue
-
-        school_grades[int(urn)]["total"] += entries
-        if isinstance(grade, (int, float)) and grade >= 7:
-            school_grades[int(urn)]["high"] += entries
-
-    wb.close()
-
+    """Load the latest inspection outcome for each secondary school."""
     results = {}
-    for urn, d in school_grades.items():
-        if d["total"] > 0:
-            results[urn] = round(100 * d["high"] / d["total"], 1)
+    current = {int(row["URN"]): row for row in read_csv(OFSTED_CSV) if row["Ofsted phase"] == "Secondary"}
+    for urn, row in current.items():
+        result = parse_ofsted(row)
+        if result:
+            results[urn] = result
+
+    with open(OFSTED_2024_CSV, encoding="latin-1") as f:
+        for row in csv.DictReader(f):
+            urn, rating = int(row["URN"]), OFSTED_LABELS.get(row["Overall effectiveness"])
+            if row["Ofsted phase"] != "Secondary" or not rating or urn in results:
+                continue
+            results[urn] = {"kind": "overall", "rating": rating, "date": row["Inspection start date"]}
+            if urn in current:
+                add_later_visit(results[urn], current[urn])
     return results
 
 
-def load_ks4_api():
-    """Load Attainment 8 and GCSE % grades 7-9 from 2024/25 API CSV."""
+def gcse_share_7_to_9(rows):
+    """Percentage of GCSE grades at 7, 8 or 9 for each school.
+
+    Combined science is worth two GCSEs, so '76' is one grade 7 and one grade 6. The
+    'Total exam entries' rows repeat the grade rows and must not be added to them. Where
+    DfE hides the grades of a very small subject group, that group is left out.
+    """
+    total, high = defaultdict(int), defaultdict(int)
+    for row in rows:
+        qualification, grade = row["qualification_detailed"], row["grade"]
+        if not qualification.startswith("GCSE (9-1) Full Course") or grade.startswith("Total"):
+            continue
+        urn, count = int(row["school_urn"]), int(row["number_achieving"])
+        if "Double Award" in qualification:
+            total[urn] += 2 * count
+            high[urn] += count * sum(digit in "789" for digit in grade)
+        else:
+            total[urn] += count
+            high[urn] += count * (grade in ("7", "8", "9"))
+    return {urn: round(100 * high[urn] / total[urn], 1) for urn in total if total[urn]}
+
+
+def load_ks4():
+    """Load the latest GCSE results, plus Progress 8 from the last year it was published."""
+    years, versions, progress_years = set(), {}, set()
+    rows = []
+    for row in read_csv(KS4_CSV):
+        if row["breakdown"] != "Total" or not row["school_urn"].isdigit():
+            continue
+        rows.append(row)
+        years.add(row["time_period"])
+        versions[row["time_period"]] = row["version"]
+        if number(row["progress8_average"]) is not None:
+            progress_years.add(row["time_period"])
+    latest, progress_year = max(years), max(progress_years)
+
+    results = defaultdict(dict)
+    for row in rows:
+        school = results[int(row["school_urn"])]
+        if row["time_period"] == latest:
+            school["att8"] = number(row["attainment8_average"])
+            school["engmath_97"] = number(row["engmath_97_percent"])
+        if row["time_period"] == progress_year and number(row["progress8_average"]) is not None:
+            school["p8"] = number(row["progress8_average"])
+            school["p8_low"] = number(row["progress8_lower_95_ci"])
+            school["p8_high"] = number(row["progress8_upper_95_ci"])
+
+    subject_rows = (row for row in read_csv(KS4_SUBJECT_CSV) if row["time_period"] == latest)
+    for urn, share in gcse_share_7_to_9(subject_rows).items():
+        results[urn]["gcse_pct_7_9"] = share
+
+    sources = {
+        "gcse_year": academic_year(latest),
+        "gcse_provisional": versions[latest] == "Provisional",
+        "progress8_year": academic_year(progress_year),
+    }
+    return results, sources
+
+
+def load_admissions():
+    """Load applications and offers for Year 7 entry in the latest year."""
+    rows = [row for row in read_csv(ADMISSIONS_CSV)
+            if row["school_phase"] == "Secondary" and row["entry_year"] == "7" and row["school_urn"].isdigit()]
+    latest = max(row["time_period"] for row in rows)
     results = {}
-    if not KS4_API_CSV.exists():
-        return results
+    for row in rows:
+        if row["time_period"] != latest:
+            continue
+        results[int(row["school_urn"])] = {
+            "places": int(row["total_number_places_offered"]),
+            "first": int(row["times_put_as_1st_preference"]),
+            "first_offers": int(row["number_1st_preference_offers"]),
+        }
+    return results, latest[:4]
 
-    with open(KS4_API_CSV, encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if row.get("breakdown") != "Total":
-                continue
-            urn = row.get("school_urn", "").strip()
-            if not urn:
-                continue
-            try:
-                urn = int(urn)
-            except ValueError:
-                continue
 
-            att8 = row.get("attainment8_average", "")
-            try:
-                att8 = round(float(att8), 1)
-            except (ValueError, TypeError):
-                att8 = None
+def to_miles(value, unit):
+    return round(float(value) / METRES_PER_MILE, 3) if unit == "metres" else float(value)
 
-            results[urn] = {"att8_2025": att8}
+
+def read_last_distance_rows():
+    return list(read_csv(LAST_DISTANCE_CSV))
+
+
+def load_last_distance():
+    """Load the last distance offered, where a council publishes it."""
+    results = {}
+    for row in read_last_distance_rows():
+        entry = {"year": row["entry_year"], "outcome": row["outcome"], "source": row["source"]}
+        if row["distances"]:
+            entry["miles"] = [to_miles(d, row["unit"]) for d in row["distances"].split(";")]
+        if row["note"]:
+            entry["note"] = row["note"]
+        results[int(row["urn"])] = entry
     return results
 
 
@@ -296,46 +424,29 @@ def load_ks5():
 
 
 def main():
-    print("Loading GIAS data...")
+    if not KS4_CSV.exists():
+        raise SystemExit("data/raw/ is empty. Run: uv run python 00_fetch_data.py")
+
     schools = load_gias()
-    print(f"  {len(schools)} open state secondary schools")
+    print(f"{len(schools)} open state secondary schools")
 
-    print("Loading Ofsted ratings...")
     ofsted = load_ofsted()
-    print(f"  {len(ofsted)} secondary Ofsted records")
-
-    print("Loading KS4 GCSE results (2023/24 subject data)...")
-    ks4_subject = load_ks4_subject()
-    print(f"  {len(ks4_subject)} schools with 2023/24 GCSE data")
-
-    print("Loading KS4 results (2024/25 API)...")
-    ks4_api = load_ks4_api()
-    print(f"  {len(ks4_api)} schools with 2024/25 data")
-
-    print("Loading KS5 A-level results (2021/22-2024/25)...")
+    ks4, sources = load_ks4()
     ks5 = load_ks5()
-    print(f"  {len(ks5)} schools with A-level data")
+    admissions, admissions_year = load_admissions()
+    last_distance = load_last_distance()
+    sources["admissions_year"] = admissions_year
+    sources["ofsted_as_at"] = json.loads(OFSTED_AS_AT.read_text())["as_at"]
 
-    # Merge
-    matched_ofsted = 0
-    matched_ks4 = 0
-    matched_api = 0
-    matched_ks5 = 0
     for urn, school in schools.items():
-        if urn in ofsted:
-            school.update(ofsted[urn])
-            matched_ofsted += 1
-        if urn in ks4_subject:
-            school["gcse_pct_7_9"] = ks4_subject[urn]
-            matched_ks4 += 1
-        if urn in ks4_api:
-            school.update(ks4_api[urn])
-            matched_api += 1
-        if urn in ks5:
-            school.update(ks5[urn])
-            matched_ks5 += 1
+        school.update(ks4.get(urn, {}))
+        school.update(ks5.get(urn, {}))
+        for key, data in (("ofsted", ofsted), ("admissions_data", admissions), ("last_distance", last_distance)):
+            if urn in data:
+                school[key] = data[urn]
 
-    print(f"\nMatched: {matched_ofsted} Ofsted, {matched_ks4} GCSE, {matched_api} Att8, {matched_ks5} A-level")
+    for key in ("ofsted", "gcse_pct_7_9", "att8", "p8", "alevel_grade", "admissions_data", "last_distance"):
+        print(f"  {key}: {sum(s.get(key) is not None for s in schools.values())} schools")
 
     # Convert to sorted list
     result = sorted(schools.values(), key=lambda s: -(s.get("gcse_pct_7_9") or 0))
@@ -348,7 +459,8 @@ def main():
             rank += 1
 
     OUTPUT.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    print(f"\nWrote {len(result)} schools to {OUTPUT} ({OUTPUT.stat().st_size:,} bytes)")
+    SOURCES_OUTPUT.write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {len(result)} schools to {OUTPUT} ({OUTPUT.stat().st_size:,} bytes): {sources}")
 
 
 if __name__ == "__main__":

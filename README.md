@@ -31,3 +31,19 @@ The dashboard reads Rightmove through a small Cloudflare Worker in `proxy/`, ser
     npm test
     npm run dev      # local
     npm run deploy   # publish
+
+## Updating the school data
+
+    uv run python 00_fetch_data.py         # download DfE and Ofsted files to data/raw/ (450 MB, not committed)
+    uv run python 07_build_all_schools.py  # combine them into data/all_state_secondaries.json
+    uv run python 06_build_ui.py           # build the page
+    uv run python -m unittest discover tests
+
+The download script always gets the newest release. The list of schools itself comes from `data/gias_all.csv`, which is updated by hand.
+
+`data/last_distance_offered.csv` is also kept by hand, because each council publishes last distances in its own format. It covers 13 London boroughs for September 2026 entry (Hounslow: 2025). New figures come out each March; each row links to its source. The `outcome` column is one of:
+
+- `distance`: the last distance offered. Several values separated by `;` are ability bands.
+- `all_offered`: everyone who applied, and was not offered a school they preferred, got a place.
+- `no_cutoff`: the council lists no cut-off.
+- `other`: places depend on something else, such as test scores, faith or a ballot.

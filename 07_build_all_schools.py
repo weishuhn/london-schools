@@ -5,7 +5,7 @@ Combines:
 - GIAS (Get Information About Schools) - school metadata, coordinates
 - Ofsted - report cards and older graded inspections
 - DfE Key Stage 4 - GCSE results, Attainment 8, Progress 8
-- DfE 16-18 - A-level results
+- DfE 16-18 - A-level and IB results, and progress
 - DfE admissions - applications and offers
 - data/last_distance_offered.csv - last distance offered, copied by hand from council documents
 
@@ -23,12 +23,14 @@ DATA_DIR = Path("data")
 GIAS_CSV = DATA_DIR / "gias_all.csv"
 RAW_DIR = DATA_DIR / "raw"
 OFSTED_CSV = RAW_DIR / "ofsted.csv"
+OFSTED_PRIVATE_CSV = RAW_DIR / "ofsted_private.csv"
 OFSTED_AS_AT = RAW_DIR / "ofsted_as_at.json"
 # July 2024 file: the current one leaves out graded inspections from before September 2019
 OFSTED_2024_CSV = DATA_DIR / "ofsted_schools.csv"
 KS4_CSV = RAW_DIR / "ks4_performance.csv"
 KS4_SUBJECT_CSV = RAW_DIR / "ks4_subject_grades.csv"
 KS5_CSV = RAW_DIR / "ks5_performance.csv"
+KS5_SUBJECT_CSV = RAW_DIR / "ks5_subject_grades.csv"
 ADMISSIONS_CSV = RAW_DIR / "admissions.csv"
 LAST_DISTANCE_CSV = DATA_DIR / "last_distance_offered.csv"
 OUTPUT = DATA_DIR / "all_state_secondaries.json"
@@ -282,8 +284,9 @@ def parse_ofsted(row):
     if result is None:
         return None
 
-    result["date"] = row["Inspection start date of latest OEIF graded inspection"]
-    if row["Does the latest OEIF graded inspection relate to the URN of the current school?"] == "No":
+    result["date"] = (row.get("Inspection start date of latest OEIF graded inspection")
+                      or row.get("Inspection start date of latest OEIF standard inspection"))
+    if row.get("Does the latest OEIF graded inspection relate to the URN of the current school?") == "No":
         result["predecessor"] = True
     if row["Latest OEIF safeguarding is effective?"] == "No":
         result["safeguarding_failed"] = True
@@ -293,7 +296,9 @@ def parse_ofsted(row):
 
 def add_later_visit(result, row):
     """Add an ungraded inspection if it came after the graded one."""
-    outcome, date = row["Ungraded inspection overall outcome"], row["Date of latest ungraded inspection"]
+    # The private school file has no ungraded inspections
+    outcome = row.get("Ungraded inspection overall outcome", "NULL")
+    date = row.get("Date of latest ungraded inspection", "NULL")
     if outcome in ("NULL", "") or date in ("NULL", ""):
         return
     if parse_date(date) > parse_date(result["date"]):
@@ -302,6 +307,28 @@ def add_later_visit(result, row):
 
 def parse_date(text):
     return datetime.strptime(text, "%d/%m/%Y")
+
+
+def standards_failure(row):
+    """Say whether a private school failed the official standards, and how a later check went."""
+    if row["Most recent standard inspection: Overall compliance with ISS"] != "Did not meet all standards":
+        return {}
+    result = {"standards_not_met": True}
+    if row["Most recent progress monitoring: overall outcome"] not in ("NULL", ""):
+        result["standards_recheck"] = {"outcome": row["Most recent progress monitoring: overall outcome"],
+                                       "date": row["Most recent progress monitoring: start date"]}
+    return result
+
+
+def load_ofsted_private():
+    """Load Ofsted's grades for the private schools it inspects."""
+    results = {}
+    for row in read_csv(OFSTED_PRIVATE_CSV):
+        result = parse_ofsted(row)
+        if result:
+            result.update(standards_failure(row))
+            results[int(row["URN"])] = result
+    return results
 
 
 def load_ofsted():
@@ -460,6 +487,51 @@ def summarise_ks5(rows):
     return summary
 
 
+def sixth_form_extras(rows):
+    """A-level progress, and the average for all academic courses, in the latest year.
+
+    Academic courses include the IB, so this gives a figure for schools without A levels.
+    """
+    rows = [row for row in rows if row["disadvantage_status"] == "Total" and row["school_urn"].isdigit()]
+    latest = max(row["time_period"] for row in rows)
+    results = defaultdict(dict)
+    for row in rows:
+        if row["time_period"] != latest:
+            continue
+        school = results[int(row["school_urn"])]
+        if row["exam_cohort"] == "Academic" and number(row["aps_per_entry"]) is not None:
+            school["academic_aps"] = round(number(row["aps_per_entry"]), 1)
+            school["academic_grade"] = row["aps_per_entry_grade"]
+        if row["exam_cohort"] == "A level" and number(row["value_added"]) is not None:
+            school["progress"] = number(row["value_added"])
+            school["progress_band"] = row["progress_banding"]
+    return dict(results), latest
+
+
+def ib_averages(rows):
+    """Average points (24 to 45) of the full IB Diplomas awarded at each school."""
+    points, awarded = defaultdict(int), defaultdict(int)
+    for row in rows:
+        if row["qualification_detailed"] != "International Baccalaureate" or row["subject"] != "All subjects":
+            continue
+        if row["grade"].isdigit() and row["entries_count"].isdigit():
+            urn, count = int(row["school_urn"]), int(row["entries_count"])
+            points[urn] += int(row["grade"]) * count
+            awarded[urn] += count
+    return {urn: {"ib_points": round(points[urn] / awarded[urn], 1), "ib_diplomas": awarded[urn]}
+            for urn in awarded if awarded[urn]}
+
+
+def add_sixth_form(school, extras, ib):
+    urn = school["urn"]
+    figures = dict(extras.get(urn, {}))
+    if school.get("alevel_aps") is not None:  # the wider score is only a substitute
+        figures.pop("academic_aps", None)
+        figures.pop("academic_grade", None)
+    school.update(figures)
+    school.update(ib.get(urn, {}))
+
+
 def add_ranks(schools):
     """Rank schools, sorted by GCSE share, so that equal figures share a rank."""
     previous = None
@@ -482,6 +554,10 @@ def main():
     ofsted = load_ofsted()
     ks4, sources = load_ks4()
     ks5 = summarise_ks5(read_csv(KS5_CSV))
+    extras, sixth_form_year = sixth_form_extras(read_csv(KS5_CSV))
+    ib = ib_averages(read_csv(KS5_SUBJECT_CSV))
+    ofsted_private = load_ofsted_private()
+    sources["sixth_form_year"] = academic_year(sixth_form_year)
     admissions, admissions_year = load_admissions()
     last_distance = load_last_distance()
     sources["admissions_year"] = admissions_year
@@ -490,6 +566,7 @@ def main():
     for urn, school in schools.items():
         school.update({k: v for k, v in ks4.get(urn, {}).items() if k != "gcses_per_pupil"})
         school.update(ks5.get(urn, {}))
+        add_sixth_form(school, extras, ib)
         for key, data in (("ofsted", ofsted), ("admissions_data", admissions), ("last_distance", last_distance)):
             if urn in data:
                 school[key] = data[urn]
@@ -500,14 +577,17 @@ def main():
     for urn, school in private.items():
         school.update(private_results(ks4.get(urn, {})))
         school.update(ks5.get(urn, {}))
-    for key in ("gcse_pct_7_9", "alevel_grade", "website"):
+        add_sixth_form(school, extras, ib)
+        if urn in ofsted_private:
+            school["ofsted"] = ofsted_private[urn]
+    for key in ("gcse_pct_7_9", "alevel_grade", "academic_grade", "progress", "ib_points", "ofsted", "website"):
         print(f"  private {key}: {sum(s.get(key) is not None for s in private.values())} schools")
 
     result = sorted(schools.values(), key=lambda s: -(s.get("gcse_pct_7_9") or 0))
     add_ranks(result)
 
     OUTPUT.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    private_result = sorted(private.values(), key=lambda s: (-(s.get("alevel_aps") or 0), s["name"]))
+    private_result = sorted(private.values(), key=lambda s: (-(s.get("alevel_aps") or s.get("academic_aps") or 0), s["name"]))
     PRIVATE_OUTPUT.write_text(json.dumps(private_result, ensure_ascii=False), encoding="utf-8")
     SOURCES_OUTPUT.write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {len(result)} schools to {OUTPUT} ({OUTPUT.stat().st_size:,} bytes): {sources}")

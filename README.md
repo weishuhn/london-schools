@@ -34,14 +34,14 @@ The dashboard reads Rightmove through a small Cloudflare Worker in `proxy/`, ser
 
 ## Updating the school data
 
-    uv run python 00_fetch_data.py         # download DfE and Ofsted files to data/raw/ (450 MB, not committed)
+    uv run python 00_fetch_data.py         # download DfE and Ofsted files to data/raw/ (590 MB, not committed)
     uv run python 07_build_all_schools.py  # write data/all_state_secondaries.json and data/private_schools.json
     uv run python 06_build_ui.py           # build the page
     uv run python -m unittest discover tests
 
 The download script always gets the newest release. The list of schools itself comes from `data/gias_all.csv`, which is updated by hand.
 
-Private schools are not ranked. DfE leaves out most International GCSEs, so Attainment 8 is dropped for them, and the GCSE figure is shown only where at least five GCSEs per pupil are counted. Fees are not included, because there is no official list.
+Private schools are not ranked. DfE leaves out most International GCSEs, so Attainment 8 is dropped for them, and the GCSE figure is shown only where at least five GCSEs per pupil are counted. For schools without A levels, the average for all academic courses is used, which includes the IB. University destinations are left out because gap years and overseas universities count against a school. Fees are not included, because there is no official list.
 
 `data/last_distance_offered.csv` is also kept by hand, because each council publishes last distances in its own format. It covers 13 London boroughs for September 2026 entry. New figures come out each March; each row links to its source. The `outcome` column is one of:
 

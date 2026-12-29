@@ -21,10 +21,16 @@ EES_DATA_SETS = {
     "ks4_performance.csv": "19e39901-a96c-be76-b9c2-6af54ae076d2",
     "ks4_subject_grades.csv": "1ae39901-b462-df76-b108-640a078d7944",
     "ks5_performance.csv": "019c2960-81e3-70c2-8d65-72c3718ae4fd",
+    "ks5_subject_grades.csv": "019c2960-df54-772f-8ad4-a2bc3d3b134f",
 }
 OFSTED_LISTING = (
     "https://www.gov.uk/api/content/government/statistical-data-sets/"
     "monthly-management-information-ofsteds-school-inspections-outcomes"
+)
+# Private schools that Ofsted inspects; most others are inspected by ISI, which gives no grades
+OFSTED_PRIVATE_LISTING = (
+    "https://www.gov.uk/api/content/government/statistical-data-sets/"
+    "non-association-independent-schools-inspections-and-outcomes-management-information"
 )
 # Redirects to the latest year's release
 ADMISSIONS_PAGE = (
@@ -52,14 +58,29 @@ def fetch_ees(name, data_set_id):
     save(name, get(EES_API.format(data_set_id)).content)
 
 
-def fetch_ofsted():
-    pattern = re.compile(r"state-funded schools - latest inspections as at (\d+ \w{3})\w* (\d{4})$")
+def newest_ofsted_file(listing, title_pattern):
+    """Return the date and URL of the newest CSV whose title matches; the pattern captures its date."""
+    pattern = re.compile(title_pattern)
     releases = []
-    for attachment in get(OFSTED_LISTING).json()["details"]["attachments"]:
+    for attachment in get(listing).json()["details"]["attachments"]:
         match = pattern.search(attachment.get("title", ""))
         if match and attachment["url"].endswith(".csv"):
             releases.append((datetime.strptime(" ".join(match.groups()), "%d %b %Y"), attachment["url"]))
-    as_at, url = max(releases)
+    return max(releases)
+
+
+def fetch_ofsted_private():
+    _, url = newest_ofsted_file(OFSTED_PRIVATE_LISTING, r"as at \d+ \w+ \d{4}: most recent inspections data as at (\d+ \w{3})\w* (\d{4})$")
+    content = get(url).content
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        content = content.decode("cp1252").encode("utf-8")
+    save("ofsted_private.csv", content)
+
+
+def fetch_ofsted():
+    as_at, url = newest_ofsted_file(OFSTED_LISTING, r"state-funded schools - latest inspections as at (\d+ \w{3})\w* (\d{4})$")
     save("ofsted.csv", get(url).content)
     save("ofsted_as_at.json", json.dumps({"as_at": as_at.strftime("%d %B %Y").lstrip("0")}).encode())
 
@@ -79,7 +100,7 @@ def main():
     print(f"Downloading to {RAW_DIR}/ ...")
     with ThreadPoolExecutor() as pool:
         jobs = [pool.submit(fetch_ees, name, data_set_id) for name, data_set_id in EES_DATA_SETS.items()]
-        jobs += [pool.submit(fetch_ofsted), pool.submit(fetch_admissions)]
+        jobs += [pool.submit(fetch_ofsted), pool.submit(fetch_ofsted_private), pool.submit(fetch_admissions)]
         for job in jobs:
             job.result()
 

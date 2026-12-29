@@ -111,6 +111,34 @@ class ALevels(unittest.TestCase):
         self.assertEqual(build.summarise_ks5(rows)[1]["alevel_trend"], "up")
 
 
+class SixthFormExtras(unittest.TestCase):
+    def row(self, cohort, points="40", added="z", band="z", year="202425"):
+        return {**ks5_row(year, "B", points, cohort), "value_added": added, "progress_banding": band}
+
+    def test_progress_and_academic_average_use_the_latest_year(self):
+        rows = [self.row("Academic", "49.46"), self.row("A level", "z", "0.26", "Above average"),
+                self.row("Academic", "10", year="202324")]
+        results, latest = build.sixth_form_extras(rows)
+        self.assertEqual(latest, "202425")
+        self.assertEqual(results[1], {"academic_aps": 49.5, "academic_grade": "B", "progress": 0.26, "progress_band": "Above average"})
+
+    def test_academic_average_is_only_a_substitute(self):
+        extras = {1: {"academic_aps": 40.0, "academic_grade": "B", "progress": 0.1}}
+        with_a_levels, without = {"urn": 1, "alevel_aps": 45.0}, {"urn": 1}
+        build.add_sixth_form(with_a_levels, extras, {})
+        build.add_sixth_form(without, extras, {})
+        self.assertNotIn("academic_grade", with_a_levels)
+        self.assertEqual(with_a_levels["progress"], 0.1)
+        self.assertEqual(without["academic_grade"], "B")
+
+    def test_ib_average_ignores_totals_fails_and_repeated_rows(self):
+        def ib(grade, count, subject="All subjects"):
+            return {"qualification_detailed": "International Baccalaureate", "subject": subject,
+                    "school_urn": "1", "grade": grade, "entries_count": count}
+        rows = [ib("40", "1"), ib("30", "3"), ib("Fail", "2"), ib("Total exam entries", "6"), ib("45", "9", "Baccalaureate")]
+        self.assertEqual(build.ib_averages(rows), {1: {"ib_points": 32.5, "ib_diplomas": 4}})
+
+
 class Coverage(unittest.TestCase):
     def test_which_schools_are_included(self):
         def row(phase, status="Open", group="Academies", kind="Academy converter"):
@@ -150,6 +178,16 @@ class PrivateSchools(unittest.TestCase):
     def test_misleading_measures_are_dropped(self):
         ks4 = {"gcse_pct_7_9": 90.0, "gcses_per_pupil": 8, "att8": 29.9, "engmath_97": 0.0}
         self.assertEqual(build.private_results(ks4), {"gcse_pct_7_9": 90.0})
+
+    def test_failed_standards_are_reported_with_any_later_check(self):
+        def row(outcome, check="NULL"):
+            return {"Most recent standard inspection: Overall compliance with ISS": outcome,
+                    "Most recent progress monitoring: overall outcome": check,
+                    "Most recent progress monitoring: start date": "01/02/2026"}
+        self.assertEqual(build.standards_failure(row("All standards Met")), {})
+        self.assertEqual(build.standards_failure(row("Did not meet all standards")), {"standards_not_met": True})
+        self.assertEqual(build.standards_failure(row("Did not meet all standards", "Met all standards that were checked")),
+                         {"standards_not_met": True, "standards_recheck": {"outcome": "Met all standards that were checked", "date": "01/02/2026"}})
 
     def test_website_gets_a_scheme(self):
         self.assertEqual(build.website_url("www.a.org"), "http://www.a.org")

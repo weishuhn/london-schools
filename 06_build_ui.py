@@ -225,6 +225,7 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
       <label style="display:flex;align-items:center;gap:4px;margin-top:4px;font-size:12px;color:#e2e8f0;cursor:pointer;">
         <input type="checkbox" id="filter-progress" style="accent-color:#38bdf8;"> Above-average A-level progress
       </label>
+      <button type="button" id="reset-filters" hidden style="margin-top:6px;padding:4px 8px;border-radius:4px;border:1px solid #f59e0b;background:transparent;color:#f59e0b;font-size:12px;cursor:pointer;">Filters are on &ndash; reset</button>
     </div>
     <div id="school-list"></div>
     <div class="data-note" id="data-note"></div>
@@ -683,36 +684,123 @@ function sixthFormDetails(school) {{
 }}
 
 // --- Tab switching ---
+// --- Remembered between visits, in this browser only ---
+function remember(key, value) {{
+  try {{ localStorage.setItem('london-schools:' + key, JSON.stringify(value)); }} catch (err) {{ /* storage blocked or full */ }}
+}}
+
+function recall(key) {{
+  try {{ return JSON.parse(localStorage.getItem('london-schools:' + key)); }} catch (err) {{ return null; }}
+}}
+
+function validView(view) {{
+  return Array.isArray(view?.center) && view.center.length === 2 && [...view.center, view.zoom].every(Number.isFinite) ? view : null;
+}}
+
+const DEFAULT_FILTERS = {{
+  'filter-sector': '', 'filter-ofsted': '', 'filter-boys': true, 'filter-girls': true,
+  'filter-admissions': '', 'filter-gcse': '0', 'filter-progress': false
+}};
+const MAP_FILTERS = Object.keys(DEFAULT_FILTERS);
+
+function readMapFilters() {{
+  return Object.fromEntries(MAP_FILTERS.map(id => {{
+    const el = document.getElementById(id);
+    return [id, el.type === 'checkbox' ? el.checked : el.value];
+  }}));
+}}
+
+function setMapFilters(values) {{
+  MAP_FILTERS.forEach(id => {{
+    const el = document.getElementById(id);
+    if (values?.[id] === undefined) return;
+    if (el.type === 'checkbox') el.checked = values[id] === true;
+    else el.value = values[id];
+    if (el.selectedIndex === -1) el.selectedIndex = 0;  // an option that no longer exists
+  }});
+}}
+
+// --- Navigation ---
+// Each view has its own address, so Back, Forward, reload and shared links work:
+//   #map        the schools map
+//   #map/<id>   the map with one school open
+//   #<id>       properties near a school
+// The map position is kept in history.state, so Back returns to the same place.
+const PAGE_TITLE = document.title;
+const START_VIEW = {{ center: [52.5, -1.5], zoom: 7 }};
+let mainView = validView(recall('mapView')) || START_VIEW;
+let mainSchool = null;    // school open on the map
+let loadedSchool = null;  // school whose properties have finished loading
+
+function goTo(hash, view) {{
+  const state = {{ view: view || null }};
+  if (window.location.hash === hash) history.replaceState(state, '', hash);
+  else history.pushState(state, '', hash);
+  showAddress();
+}}
+
+function findSchool(key) {{
+  // Older links used the school name instead of its id
+  return SCHOOLS.find(s => s.id === key) || SCHOOLS.find(s => s.name === key);
+}}
+
+function showAddress() {{
+  let key = '';
+  try {{ key = decodeURIComponent(window.location.hash.slice(1)); }} catch (err) {{ /* malformed link: show the map */ }}
+  const onMap = key.startsWith('map/');
+  const school = findSchool(onMap ? key.slice(4) : key);
+  if (school && !onMap) showProperties(school);
+  else showMap(school, history.state?.view);
+  document.title = school ? school.name + (onMap ? ' - Map' : ' - Properties') : PAGE_TITLE;
+}}
+
+function showTab(pageId) {{
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === pageId));
+  document.querySelectorAll('.tab-page').forEach(p => p.classList.toggle('active', p.id === pageId));
+}}
+
+function showMap(school, savedView) {{
+  const lastView = mainView;  // resizing the map can change mainView
+  showTab('page-schools');
+  mainMap.invalidateSize({{ animate: false }});
+  mainSchool = school ? school.id : null;
+  if (savedView) mainView = savedView;
+  else if (school) mainView = {{ center: [school.lat, school.lon], zoom: 14 }};
+  else mainView = lastView;
+  mainMap.closePopup();
+  mainMap.setView(mainView.center, mainView.zoom, savedView ? {{ animate: false }} : {{}});
+  if (school) mainMarkers[school.id].openPopup();
+  showMainTransit(mainSchool);
+}}
+
+function saveMapView() {{
+  if (!document.getElementById('page-schools').classList.contains('active')) return;
+  const c = mainMap.getCenter();
+  mainView = {{ center: [c.lat, c.lng], zoom: mainMap.getZoom() }};
+  history.replaceState({{ view: mainView }}, '');
+  remember('mapView', mainView);
+}}
+
+function showProperties(school) {{
+  showTab('page-properties');
+  if (propsMap) propsMap.invalidateSize({{ animate: false }});
+  document.getElementById('school-select').value = school.id;
+  if (loadedSchool !== school.id) renderSchoolProperties(school.id);
+}}
+
 function initTabs() {{
   document.querySelectorAll('.tab-btn').forEach(btn => {{
     btn.addEventListener('click', () => {{
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-page').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(btn.dataset.tab).classList.add('active');
-      setTimeout(async () => {{
-        if (mainMap) mainMap.invalidateSize();
-        if (propsMap) propsMap.invalidateSize();
-        if (btn.dataset.tab === 'page-properties') {{
-          if (!propsMap) {{
-            initPropsMap();
-          }}
-          if (!currentSchool) {{
-            const select = document.getElementById('school-select');
-            if (select.options.length > 0) {{
-              select.selectedIndex = 0;
-              await renderSchoolProperties(select.value);
-            }}
-          }}
-        }}
-      }}, 100);
+      if (btn.classList.contains('active')) return;
+      if (btn.dataset.tab === 'page-properties') switchToProperties(currentSchool || document.getElementById('school-select').value);
+      else goTo(mainSchool ? '#map/' + mainSchool : '#map', mainView);
     }});
   }});
 }}
 
 // --- Page 1: Schools Map ---
 function initMainMap() {{
-  mainMap = L.map('main-map').setView([52.5, -1.5], 7);
+  mainMap = L.map('main-map').setView(START_VIEW.center, START_VIEW.zoom);
   L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 18
@@ -733,9 +821,10 @@ function initMainMap() {{
       <div class="popup-stat">${{esc(s.location)}} &bull; ${{esc(s.postcode)}}${{s.gender ? ' &bull; ' + esc(s.gender) : ''}}</div>
       ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
     `);
+    // The click has already opened or closed the popup
+    marker.on('click', () => {{ if (marker.isPopupOpen()) goTo('#map/' + s.id, mainView); }});
     mainMarkers[s.id] = marker;
   }});
-  updateMapMarkers();
 
   // University markers
   UNIVERSITIES.forEach(u => {{
@@ -845,12 +934,7 @@ function updateSidebarFromMap() {{
 }}
 
 function panToSchool(id) {{
-  const marker = mainMarkers[id];
-  if (marker) {{
-    mainMap.setView(marker.getLatLng(), 14);
-    marker.openPopup();
-  }}
-  showMainTransit(id);
+  goTo('#map/' + id);
 }}
 
 function showMainTransit(id) {{
@@ -912,10 +996,7 @@ function initPropsPage() {{
     select.appendChild(opt);
   }});
 
-  select.addEventListener('change', () => {{
-    window.location.hash = encodeURIComponent(select.value);
-    renderSchoolProperties(select.value);
-  }});
+  select.addEventListener('change', () => switchToProperties(select.value));
 
   // Mobile filter toggle
   document.getElementById('mobile-filter-toggle').addEventListener('click', function() {{
@@ -931,14 +1012,6 @@ function initPropsPage() {{
       if (currentSchool) {{ renderSchoolProperties(currentSchool); }}
     }});
   }});
-
-  // Handle hash navigation
-  if (window.location.hash) {{
-    // Older links used the school name instead of its id
-    const key = decodeURIComponent(window.location.hash.slice(1));
-    const match = SCHOOLS.find(s => s.id === key) || SCHOOLS.find(s => s.name === key);
-    if (match) switchToProperties(match.id);
-  }}
 }}
 
 function initPropsMap() {{
@@ -950,12 +1023,7 @@ function initPropsMap() {{
 }}
 
 function switchToProperties(id) {{
-  currentSchool = id;  // set first, so opening the tab does not load the default school
-  document.querySelectorAll('.tab-btn')[1].click();
-  document.getElementById('school-select').value = id;
-  window.location.hash = encodeURIComponent(id);
-  // Delay render to let tab become visible and map init
-  setTimeout(() => renderSchoolProperties(id), 100);
+  goTo('#' + id);
 }}
 
 function applyPropertyFilters(props, propType) {{
@@ -970,6 +1038,7 @@ async function renderSchoolProperties(id) {{
   const school = SCHOOLS.find(s => s.id === id);
   if (!school) return;
   currentSchool = id;
+  loadedSchool = null;
   const token = ++renderToken;
 
   // Ensure map exists
@@ -1099,6 +1168,7 @@ async function renderSchoolProperties(id) {{
   }}
 
   if (token !== renderToken) return;  // another school or filter was chosen meanwhile
+  loadedSchool = id;
 
   // Get and filter properties
   let props = rawProps
@@ -1178,23 +1248,26 @@ async function renderSchoolProperties(id) {{
 document.addEventListener('DOMContentLoaded', () => {{
   initTabs();
   initMainMap();
-  updateSidebarFromMap();
   initSearchFilter();
-  mainMap.on('moveend', updateSidebarFromMap);
+  mainMap.on('moveend', () => {{ saveMapView(); updateSidebarFromMap(); }});
 
   // Filter controls — update both map markers and sidebar
-  function onFilterChange() {{ updateMapMarkers(); updateSidebarFromMap(); }}
-  document.getElementById('filter-sector').addEventListener('change', onFilterChange);
-  document.getElementById('filter-progress').addEventListener('change', onFilterChange);
-  document.getElementById('filter-ofsted').addEventListener('change', onFilterChange);
-  document.getElementById('filter-boys').addEventListener('change', onFilterChange);
-  document.getElementById('filter-girls').addEventListener('change', onFilterChange);
-  document.getElementById('filter-admissions').addEventListener('change', onFilterChange);
-  const gcseSlider = document.getElementById('filter-gcse');
-  gcseSlider.addEventListener('input', () => {{
-    document.getElementById('filter-gcse-val').textContent = gcseSlider.value + '%';
-    onFilterChange();
+  const resetButton = document.getElementById('reset-filters');
+  function onFilterChange() {{
+    const filters = readMapFilters();
+    remember('mapFilters', filters);
+    document.getElementById('filter-gcse-val').textContent = filters['filter-gcse'] + '%';
+    resetButton.hidden = JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS);
+    updateMapMarkers();
+    updateSidebarFromMap();
+  }}
+  MAP_FILTERS.forEach(id => {{
+    document.getElementById(id).addEventListener(id === 'filter-gcse' ? 'input' : 'change', onFilterChange);
   }});
+  resetButton.addEventListener('click', () => {{ setMapFilters(DEFAULT_FILTERS); onFilterChange(); }});
+  setMapFilters(DEFAULT_FILTERS);  // some browsers refill form fields on reload
+  setMapFilters(recall('mapFilters'));
+  onFilterChange();
 
   document.getElementById('data-note').innerHTML =
     `GCSE results: ${{SOURCES.gcse_year}}${{SOURCES.gcse_provisional ? ' (provisional)' : ''}}. Progress 8: ${{SOURCES.progress8_year}}, the last year published. `
@@ -1203,6 +1276,8 @@ document.addEventListener('DOMContentLoaded', () => {{
     + 'Private schools are blue, darker for better sixth-form results. An orange outline means the shade is based on GCSEs instead, and white means no comparable results are published. They are not ranked. The Ofsted, GCSE and progress filters hide schools without that figure. Schools with under 50 pupils are left out.';
 
   initPropsPage();
+  window.addEventListener('popstate', showAddress);
+  showAddress();
 }});
 </script>
 </body>

@@ -95,6 +95,25 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 .school-name {{ font-size:13px; font-weight:600; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .school-meta {{ font-size:11px; color:#94a3b8; margin-top:2px; }}
 #main-map {{ flex:1; }}
+#main-map, #props-map {{ position:relative; z-index:0; }}
+.map-select {{ padding:4px; border-radius:4px; border:1px solid #475569; background:#1e293b; color:#e2e8f0; font-size:12px; }}
+#filter-sector {{ width:100%; margin-top:6px; }}
+.filter-row {{ display:flex; gap:6px; margin-top:6px; align-items:center; }}
+.filter-row .map-select {{ flex:1; min-width:0; }}
+.filter-check {{ display:flex; align-items:center; gap:4px; font-size:12px; color:#e2e8f0; cursor:pointer; }}
+.filter-check input, .filter-row input[type=range] {{ accent-color:#38bdf8; }}
+.filter-row input[type=range] {{ flex:1; min-width:0; }}
+.gcse-label {{ font-size:11px; color:#94a3b8; white-space:nowrap; }}
+#reset-filters {{ margin-top:6px; padding:4px 8px; border-radius:4px; border:1px solid #f59e0b; background:transparent; color:#f59e0b; font-size:12px; cursor:pointer; }}
+.popup-link {{ font-size:12px; }}
+
+/* School picker */
+.picker {{ position:relative; }}
+.picker input {{ width:100%; padding:8px 10px; border:1px solid #475569; border-radius:6px; background:#0f172a; color:#e2e8f0; font-size:13px; }}
+.picker-list {{ position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:5; max-height:320px; overflow-y:auto; background:#0f172a; border:1px solid #475569; border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.5); }}
+.picker-option {{ padding:8px 10px; font-size:13px; cursor:pointer; border-bottom:1px solid #1e293b; }}
+.picker-option small {{ display:block; color:#94a3b8; font-size:11px; }}
+.picker-option:hover, .picker-option[aria-selected=true] {{ background:#334155; }}
 
 /* Page 2: Properties */
 .props-panel {{ width:320px; min-width:320px; background:#1e293b; overflow-y:auto; border-right:1px solid #334155; padding:16px; }}
@@ -143,35 +162,80 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
 .popup-title {{ font-weight:700; font-size:14px; margin-bottom:6px; }}
 .popup-stat {{ font-size:12px; color:#94a3b8; }}
 
-/* Mobile filter toggle – hidden on desktop */
-.mobile-filter-toggle {{ display:none; }}
+/* Phone-only controls */
+.phone-only {{ display:none; }}
 
-/* --- Mobile responsive --- */
-@media (max-width: 768px) {{
-  /* Tab bar */
-  .tab-btn {{ flex:1; text-align:center; padding:10px 8px; font-size:13px; }}
+/* --- Phones, upright or sideways (keep in step with PHONE below) --- */
+@media (max-width: 768px), (max-height: 500px) {{
+  body {{ height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }}
+  .phone-only {{ display:block; }}
+  .tab-bar {{ flex:none; }}
+  .tab-btn {{ flex:1; text-align:center; min-height:44px; padding:8px; }}
+  .tab-page {{ flex:1; min-height:0; height:auto; }}
+  button, select, input {{ touch-action:manipulation; }}
+  .phone-btn {{ min-height:44px; padding:0 14px; border:1px solid #475569; border-radius:8px; background:#0f172a; color:#e2e8f0; font-size:15px; font-weight:600; cursor:pointer; }}
+  .phone-btn[aria-expanded=true] {{ border-color:#38bdf8; color:#38bdf8; }}
+  .phone-btn.filters-on {{ border-color:#f59e0b; color:#f59e0b; }}
 
-  /* Page 1: Schools Map */
-  .tab-page.active {{ flex-direction:column; }}
-  .sidebar {{ width:100%; min-width:unset; max-height:40vh; border-right:none; border-bottom:1px solid #334155; }}
-  #main-map {{ flex:1; min-height:0; }}
+  /* Page 1: the map fills the page and the list opens over it */
+  #page-schools.active {{ display:grid; grid-template:auto minmax(0,1fr) / minmax(0,1fr); }}
+  .sidebar {{ display:contents; }}
+  .sidebar-header {{ grid-area:1/1; position:relative; z-index:3; display:flex; gap:8px; padding:8px 12px; background:#1e293b; }}
+  .sidebar-header h2 {{ display:none; }}
+  .search-box {{ flex:1; min-width:0; min-height:44px; font-size:16px; }}
+  #main-map {{ grid-area:2/1; }}
+  #list-panel {{ grid-area:2/1; z-index:1; overflow-y:auto; background:#1e293b; padding-bottom:80px; visibility:hidden; }}
+  .list-open #list-panel {{ visibility:visible; }}
+  #list-summary {{ padding:12px 16px; font-size:14px; color:#38bdf8; }}
+  #view-toggle {{ grid-area:2/1; z-index:2; align-self:end; justify-self:center; margin-bottom:26px; border-radius:22px; padding:0 22px; background:#38bdf8; border-color:#38bdf8; color:#0f172a; box-shadow:0 3px 12px rgba(0,0,0,.45); }}
+  .school-item {{ min-height:56px; }}
+  .school-name {{ font-size:15px; }}
+  .school-meta {{ font-size:12px; }}
 
-  /* Page 2: Properties */
-  .props-panel {{ width:100%; min-width:unset; max-height:none; overflow:visible; border-right:none; border-bottom:1px solid #334155; }}
-  .props-panel .filter-section,
-  .props-panel #school-detail-card {{ display:none; }}
-  .props-panel.filters-open .filter-section,
-  .props-panel.filters-open #school-detail-card {{ display:block; }}
-  .props-right {{ flex:1; min-height:0; }}
-  #props-map {{ height:250px; min-height:200px; }}
-  .props-list {{ flex:1; overflow-y:auto; }}
+  #map-filters {{ display:none; position:absolute; top:100%; left:0; right:0; max-height:calc(100vh - 110px); max-height:calc(100dvh - 110px); overflow-y:auto; padding:4px 12px 12px; background:#1e293b; border-bottom:1px solid #475569; box-shadow:0 10px 24px rgba(0,0,0,.5); }}
+  .filters-open #map-filters {{ display:block; }}
+  .map-select {{ min-height:44px; padding:8px; font-size:16px; border-radius:8px; }}
+  .filter-row {{ flex-wrap:wrap; }}
+  .filter-row .map-select {{ flex:1 1 40%; }}
+  .filter-check {{ min-height:44px; padding-right:12px; gap:8px; font-size:15px; }}
+  .filter-check input {{ width:22px; height:22px; }}
+  .filter-row input[type=range] {{ height:44px; }}
+  .gcse-label {{ font-size:14px; }}
+  #reset-filters {{ min-height:44px; padding:0 14px; font-size:15px; border-radius:8px; }}
+  #close-filters {{ width:100%; margin-top:10px; background:#38bdf8; border-color:#38bdf8; color:#0f172a; }}
 
-  /* Property cards */
-  .prop-card {{ flex-direction:column; }}
-  .prop-thumb {{ width:100%; min-width:unset; height:180px; }}
+  .popup-link {{ display:inline-block; padding:12px 24px 12px 0; font-size:15px; }}
 
-  /* Mobile filter toggle */
-  .mobile-filter-toggle {{ display:block; width:100%; margin-top:8px; padding:8px; border:1px solid #475569; border-radius:6px; background:#0f172a; color:#94a3b8; font-size:13px; cursor:pointer; }}
+  /* Page 2: one scrolling page */
+  #page-properties.active {{ display:block; overflow-y:auto; }}
+  .props-panel {{ width:100%; min-width:0; overflow:visible; border-right:none; padding:10px 12px 12px; }}
+  .props-panel h2, .picker-label {{ display:none !important; }}
+  .picker input, .props-panel select, .props-panel input[type=number] {{ min-height:44px; font-size:16px; }}
+  .picker-list {{ max-height:50vh; max-height:50dvh; }}
+  .picker-option {{ min-height:48px; font-size:15px; }}
+  .picker-option small {{ font-size:12px; }}
+  #school-summary {{ margin-top:10px; font-size:14px; line-height:1.6; color:#cbd5e1; }}
+  .panel-buttons {{ display:flex; gap:8px; margin-top:10px; }}
+  .panel-buttons .phone-btn {{ flex:1; }}
+  #school-detail-card, .filter-section {{ display:none; }}
+  .show-details #school-detail-card, .show-filters .filter-section {{ display:block; }}
+  .school-card .stat {{ font-size:14px; gap:12px; }}
+  .school-card .stat-value {{ text-align:right; }}
+  .stat-note, .stat-detail {{ font-size:12px; }}
+  .result-count {{ font-size:14px; }}
+  .props-right {{ display:block; }}
+  #props-map {{ height:34vh; min-height:170px; }}
+  .props-list {{ overflow:visible; padding:12px; }}
+  .prop-thumb {{ width:112px; min-width:112px; height:auto; min-height:124px; }}
+  .prop-body {{ padding:10px 12px 0; }}
+  .prop-price {{ font-size:17px; }}
+  .prop-details {{ flex-wrap:wrap; gap:2px 10px; margin-top:4px; }}
+  .prop-summary {{ display:none; }}
+  .prop-link {{ margin-top:0; padding:14px 12px 14px 0; font-size:14px; }}
+}}
+/* Sideways phone: keep the button clear of the chosen school in the middle */
+@media (max-height: 500px) {{
+  #view-toggle {{ justify-self:start; margin:0 0 12px 12px; }}
 }}
 </style>
 </head>
@@ -186,59 +250,68 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
   <div class="sidebar">
     <div class="sidebar-header">
       <h2>England Schools</h2>
-      <input type="text" class="search-box" id="school-search" placeholder="Search schools...">
-      <select id="filter-sector" aria-label="State or private" style="width:100%;margin-top:6px;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
-        <option value="">State and private schools</option>
-        <option value="state">State schools only</option>
-        <option value="private">Private schools only (blue)</option>
-        <option value="unscored">Private schools with no scores</option>
-      </select>
-      <div class="filter-row" style="display:flex;gap:6px;margin-top:6px;">
-        <select id="filter-ofsted" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
-          <option value="">All Ofsted</option>
-          <optgroup label="Older grades">
-            <option value="Outstanding">Outstanding (overall or education)</option>
-            <option value="Good">Good (overall or education)</option>
-          </optgroup>
-          <optgroup label="New report cards">
-            <option value="card-expected">All areas expected or better</option>
-            <option value="card-strong">Mostly strong or better</option>
-          </optgroup>
+      <input type="search" class="search-box" id="school-search" placeholder="Search schools..." aria-label="Search schools" autocomplete="off">
+      <button type="button" class="phone-only phone-btn" id="open-filters" aria-expanded="false" aria-controls="map-filters">Filters</button>
+      <div id="map-filters">
+        <select id="filter-sector" class="map-select" aria-label="State or private">
+          <option value="">State and private schools</option>
+          <option value="state">State schools only</option>
+          <option value="private">Private schools only (blue)</option>
+          <option value="unscored">Private schools with no scores</option>
         </select>
-        <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
-          <input type="checkbox" id="filter-boys" checked style="accent-color:#38bdf8;"> Boys
-        </label>
-        <label style="display:flex;align-items:center;gap:3px;font-size:12px;color:#e2e8f0;cursor:pointer;">
-          <input type="checkbox" id="filter-girls" checked style="accent-color:#38bdf8;"> Girls
-        </label>
-        <select id="filter-admissions" style="flex:1;min-width:0;padding:4px;border-radius:4px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:12px;">
-          <option value="">All Admissions</option>
-          <option value="Non-selective">Non-selective</option>
-          <option value="Selective">Selective</option>
-        </select>
+        <div class="filter-row">
+          <select id="filter-ofsted" class="map-select" aria-label="Ofsted">
+            <option value="">All Ofsted</option>
+            <optgroup label="Older grades">
+              <option value="Outstanding">Outstanding (overall or education)</option>
+              <option value="Good">Good (overall or education)</option>
+            </optgroup>
+            <optgroup label="New report cards">
+              <option value="card-expected">All areas expected or better</option>
+              <option value="card-strong">Mostly strong or better</option>
+            </optgroup>
+          </select>
+          <label class="filter-check"><input type="checkbox" id="filter-boys" checked> Boys</label>
+          <label class="filter-check"><input type="checkbox" id="filter-girls" checked> Girls</label>
+          <select id="filter-admissions" class="map-select" aria-label="Admissions">
+            <option value="">All Admissions</option>
+            <option value="Non-selective">Non-selective</option>
+            <option value="Selective">Selective</option>
+          </select>
+        </div>
+        <div class="filter-row">
+          <label class="gcse-label" for="filter-gcse">GCSE 7-9 min:</label>
+          <input type="range" id="filter-gcse" min="0" max="100" value="0">
+          <span class="gcse-label" id="filter-gcse-val" style="min-width:30px;">0%</span>
+        </div>
+        <label class="filter-check" style="margin-top:4px;"><input type="checkbox" id="filter-progress"> Above-average A-level progress</label>
+        <button type="button" id="reset-filters" hidden>Filters are on &ndash; reset</button>
+        <button type="button" class="phone-only phone-btn" id="close-filters">Done</button>
       </div>
-      <div class="filter-row" style="display:flex;gap:6px;margin-top:4px;align-items:center;">
-        <label style="font-size:11px;color:#94a3b8;white-space:nowrap;">GCSE 7-9 min:</label>
-        <input type="range" id="filter-gcse" min="0" max="100" value="0" style="flex:1;">
-        <span id="filter-gcse-val" style="font-size:11px;color:#94a3b8;min-width:30px;">0%</span>
-      </div>
-      <label style="display:flex;align-items:center;gap:4px;margin-top:4px;font-size:12px;color:#e2e8f0;cursor:pointer;">
-        <input type="checkbox" id="filter-progress" style="accent-color:#38bdf8;"> Above-average A-level progress
-      </label>
-      <button type="button" id="reset-filters" hidden style="margin-top:6px;padding:4px 8px;border-radius:4px;border:1px solid #f59e0b;background:transparent;color:#f59e0b;font-size:12px;cursor:pointer;">Filters are on &ndash; reset</button>
     </div>
-    <div id="school-list"></div>
-    <div class="data-note" id="data-note"></div>
+    <div id="list-panel">
+      <div class="phone-only" id="list-summary"></div>
+      <div id="school-list"></div>
+      <div class="data-note" id="data-note"></div>
+    </div>
   </div>
+  <button type="button" class="phone-only phone-btn" id="view-toggle">List</button>
   <div id="main-map"></div>
 </div>
 
 <div id="page-properties" class="tab-page">
   <div class="props-panel">
     <h2>School Properties</h2>
-    <label for="school-select">Select School</label>
-    <select id="school-select"></select>
-    <button class="mobile-filter-toggle" id="mobile-filter-toggle">Show Filters &amp; Details</button>
+    <label class="picker-label" for="school-picker">Select School</label>
+    <div class="picker">
+      <input type="search" id="school-picker" role="combobox" aria-label="Select school" aria-expanded="false" aria-controls="picker-list" aria-autocomplete="list" autocomplete="off" placeholder="School name, area or postcode">
+      <div class="picker-list" id="picker-list" role="listbox" hidden></div>
+    </div>
+    <div class="phone-only" id="school-summary"></div>
+    <div class="phone-only"><div class="panel-buttons">
+      <button type="button" class="phone-btn" data-panel="show-details" aria-expanded="false">School details</button>
+      <button type="button" class="phone-btn" data-panel="show-filters" aria-expanded="false">Filters &amp; sort</button>
+    </div></div>
     <div id="school-detail-card"></div>
     <div class="filter-section">
       <label for="filter-min-price">Min Price (&pound;)</label>
@@ -273,8 +346,8 @@ body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ub
         <option value="date-asc">Date listed (oldest)</option>
         <option value="beds-desc">Bedrooms (most)</option>
       </select>
-      <div class="result-count" id="result-count"></div>
     </div>
+    <div class="result-count" id="result-count"></div>
   </div>
   <div class="props-right">
     <div id="props-map"></div>
@@ -726,13 +799,17 @@ function setMapFilters(values) {{
 //   #map/<id>   the map with one school open
 //   #<id>       properties near a school
 // The map position is kept in history.state, so Back returns to the same place.
+// The phone layout also keeps there whether the list was open and how far it was scrolled.
+const PHONE = window.matchMedia('(max-width: 768px), (max-height: 500px)');
 const PAGE_TITLE = document.title;
 const START_VIEW = {{ center: [52.5, -1.5], zoom: 7 }};
 let mainView = validView(recall('mapView')) || START_VIEW;
 let mainSchool = null;    // school open on the map
+let listOpen = false;     // phone layout: the list is covering the map
 let loadedSchool = null;  // school whose properties have finished loading
 
 function goTo(hash, view) {{
+  if (listOpen) history.replaceState({{ ...history.state, scroll: document.getElementById('list-panel').scrollTop }}, '');
   const state = {{ view: view || null }};
   if (window.location.hash === hash) history.replaceState(state, '', hash);
   else history.pushState(state, '', hash);
@@ -750,7 +827,7 @@ function showAddress() {{
   const onMap = key.startsWith('map/');
   const school = findSchool(onMap ? key.slice(4) : key);
   if (school && !onMap) showProperties(school);
-  else showMap(school, history.state?.view);
+  else showMap(school, history.state || {{}});
   document.title = school ? school.name + (onMap ? ' - Map' : ' - Properties') : PAGE_TITLE;
 }}
 
@@ -759,7 +836,18 @@ function showTab(pageId) {{
   document.querySelectorAll('.tab-page').forEach(p => p.classList.toggle('active', p.id === pageId));
 }}
 
-function showMap(school, savedView) {{
+function setListOpen(open) {{
+  listOpen = open;
+  document.getElementById('page-schools').classList.toggle('list-open', open);
+  document.getElementById('view-toggle').textContent = open ? 'Map' : 'List';
+}}
+
+function setFiltersOpen(open) {{
+  document.getElementById('page-schools').classList.toggle('filters-open', open);
+  document.getElementById('open-filters').setAttribute('aria-expanded', open);
+}}
+
+function showMap(school, {{ view: savedView, list, scroll }}) {{
   const lastView = mainView;  // resizing the map can change mainView
   showTab('page-schools');
   mainMap.invalidateSize({{ animate: false }});
@@ -768,31 +856,38 @@ function showMap(school, savedView) {{
   else if (school) mainView = {{ center: [school.lat, school.lon], zoom: 14 }};
   else mainView = lastView;
   mainMap.closePopup();
-  mainMap.setView(mainView.center, mainView.zoom, savedView ? {{ animate: false }} : {{}});
+  // Mid-animation, Leaflet cannot shift a small map to fit the popup
+  mainMap.setView(mainView.center, mainView.zoom, savedView || PHONE.matches ? {{ animate: false }} : {{}});
   if (school) mainMarkers[school.id].openPopup();
   showMainTransit(mainSchool);
+  setFiltersOpen(false);
+  setListOpen(!!list);
+  if (list) document.getElementById('list-panel').scrollTop = scroll || 0;
 }}
 
 function saveMapView() {{
   if (!document.getElementById('page-schools').classList.contains('active')) return;
   const c = mainMap.getCenter();
   mainView = {{ center: [c.lat, c.lng], zoom: mainMap.getZoom() }};
-  history.replaceState({{ view: mainView }}, '');
+  history.replaceState({{ ...history.state, view: mainView }}, '');
   remember('mapView', mainView);
 }}
 
 function showProperties(school) {{
   showTab('page-properties');
   if (propsMap) propsMap.invalidateSize({{ animate: false }});
-  document.getElementById('school-select').value = school.id;
-  if (loadedSchool !== school.id) renderSchoolProperties(school.id);
+  document.getElementById('school-picker').value = pickerLabel(school);
+  if (loadedSchool !== school.id) {{
+    document.getElementById('page-properties').scrollTop = 0;
+    renderSchoolProperties(school.id);
+  }}
 }}
 
 function initTabs() {{
   document.querySelectorAll('.tab-btn').forEach(btn => {{
     btn.addEventListener('click', () => {{
       if (btn.classList.contains('active')) return;
-      if (btn.dataset.tab === 'page-properties') switchToProperties(currentSchool || document.getElementById('school-select').value);
+      if (btn.dataset.tab === 'page-properties') switchToProperties(currentSchool || [...SCHOOLS].sort(compareSchools)[0].id);
       else goTo(mainSchool ? '#map/' + mainSchool : '#map', mainView);
     }});
   }});
@@ -819,11 +914,27 @@ function initMainMap() {{
       <div class="popup-stat">GCSE 7-9: ${{s.gcse_pct_7_9 != null ? s.gcse_pct_7_9 + '%' : s.private ? 'not shown' : 'N/A'}}${{s.att8 != null ? ' &bull; Att8: ' + s.att8 : ''}}${{s.alevel_grade ? ' &bull; A-level: ' + esc(s.alevel_grade) + (s.alevel_trend === 'up' ? ' &#9650;' : s.alevel_trend === 'down' ? ' &#9660;' : '') : ''}}</div>
       ${{firstChoiceRate(s) != null ? '<div class="popup-stat">First choices offered: ' + firstChoiceRate(s) + '%' + (s.last_distance?.miles ? ' &bull; Last distance: ' + lastDistanceText(s.last_distance) : '') + '</div>' : ''}}
       <div class="popup-stat">${{esc(s.location)}} &bull; ${{esc(s.postcode)}}${{s.gender ? ' &bull; ' + esc(s.gender) : ''}}</div>
-      ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" style="color:#38bdf8;font-size:12px;">View Properties &rarr;</a>' : ''}}
+      ${{s.postcode ? '<a href="#" onclick="switchToProperties(\\'' + s.id + '\\');return false;" class="popup-link">View Properties &rarr;</a>' : ''}}
     `);
     // The click has already opened or closed the popup
     marker.on('click', () => {{ if (marker.isPopupOpen()) goTo('#map/' + s.id, mainView); }});
     mainMarkers[s.id] = marker;
+  }});
+
+  sizeMarkers();
+  mainMap.on('zoomend', sizeMarkers);
+  PHONE.addEventListener('change', sizeMarkers);
+
+  // A fingertip often misses a dot: open the nearest one
+  mainMap.on('click', e => {{
+    if (!window.matchMedia('(pointer: coarse)').matches || e.originalEvent.target.closest('.leaflet-interactive')) return;
+    let nearest = null, best = 24;  // pixels
+    Object.values(mainMarkers).forEach(marker => {{
+      if (!mainMap.hasLayer(marker)) return;
+      const d = mainMap.latLngToContainerPoint(marker.getLatLng()).distanceTo(e.containerPoint);
+      if (d < best) {{ best = d; nearest = marker; }}
+    }});
+    if (nearest) goTo('#map/' + nearest._schoolData.id, mainView);
   }});
 
   // University markers
@@ -839,6 +950,16 @@ function initMainMap() {{
     m.bindPopup(`<div class="popup-title">${{u.name}}</div><div class="popup-stat">${{u.desc}}</div>`);
   }});
 
+}}
+
+let markerRadius = 8;
+function sizeMarkers() {{
+  // Small screens cannot show thousands of full-size dots at once
+  const zoom = mainMap.getZoom();
+  const radius = !PHONE.matches ? 8 : zoom < 9 ? 4 : zoom < 11 ? 6 : 9;
+  if (radius === markerRadius) return;
+  markerRadius = radius;
+  Object.values(mainMarkers).forEach(m => m.setStyle({{ radius, weight: radius < 6 ? 1 : 2 }}));
 }}
 
 function renderSidebar(visibleSchools) {{
@@ -884,7 +1005,19 @@ function renderSidebar(visibleSchools) {{
 }}
 
 function initSearchFilter() {{
-  document.getElementById('school-search').addEventListener('input', updateSidebarFromMap);
+  const search = document.getElementById('school-search');
+  // Showing or hiding the list is not a new step for the Back button
+  const switchList = open => {{ setListOpen(open); history.replaceState({{ ...history.state, list: open }}, ''); }};
+  search.addEventListener('focus', () => setFiltersOpen(false));
+  search.addEventListener('input', () => {{
+    updateSidebarFromMap();
+    if (PHONE.matches && search.value.trim() && !listOpen) switchList(true);
+    document.getElementById('list-panel').scrollTop = 0;
+  }});
+  search.addEventListener('keydown', e => {{ if (e.key === 'Enter') search.blur(); }});  // hides the phone keyboard
+  document.getElementById('view-toggle').addEventListener('click', () => {{ setFiltersOpen(false); switchList(!listOpen); }});
+  document.getElementById('open-filters').addEventListener('click', function() {{ setFiltersOpen(this.getAttribute('aria-expanded') !== 'true'); }});
+  document.getElementById('close-filters').addEventListener('click', () => setFiltersOpen(false));
 }}
 
 function applyFilters(schools) {{
@@ -931,6 +1064,8 @@ function updateSidebarFromMap() {{
   const visible = SCHOOLS.filter(s => query ? s.name.toLowerCase().includes(query) : bounds.contains([s.lat, s.lon]));
   const filtered = applyFilters(visible);
   renderSidebar(filtered);
+  const count = filtered.length.toLocaleString('en-GB') + (filtered.length === 1 ? ' school' : ' schools');
+  document.getElementById('list-summary').textContent = count + (query ? ' matching your search' : ' in the map area');
 }}
 
 function panToSchool(id) {{
@@ -985,26 +1120,97 @@ function showMainTransit(id) {{
 }}
 
 // --- Page 2: Properties ---
-function initPropsPage() {{
-  // Populate dropdown sorted by rank
-  const select = document.getElementById('school-select');
+function pickerLabel(s) {{
+  return s.name + ' (' + s.location + ')';
+}}
+
+function schoolSummary(s) {{
+  return [
+    s.private ? badge('Private', PRIVATE_COLOR) + ' ages ' + s.ages.join(' to ') : s.rank ? 'Rank #' + s.rank : '',
+    s.ofsted ? ofstedBadge(s) : '',
+    s.gcse_pct_7_9 != null ? 'GCSE 7-9: <b>' + s.gcse_pct_7_9 + '%</b>' : '',
+    s.alevel_grade ? 'A-level: <b>' + esc(s.alevel_grade) + '</b>' : '',
+    s.last_distance?.miles ? 'Last distance: <b>' + lastDistanceText(s.last_distance) + '</b>' : '',
+    s.gender ? esc(s.gender) : ''
+  ].filter(Boolean).join(' &bull; ');
+}}
+
+function initSchoolPicker() {{
+  const MAX_OPTIONS = 30;
+  const input = document.getElementById('school-picker');
+  const list = document.getElementById('picker-list');
   const sorted = [...SCHOOLS].sort(compareSchools);
-  sorted.forEach(s => {{
-    const opt = document.createElement('option');
-    opt.value = s.id;
-    opt.textContent = `${{s.private ? 'Private:' : s.rank ? '#' + s.rank : 'Unranked:'}} ${{s.name}} (${{s.location}})`;
-    select.appendChild(opt);
-  }});
+  const simplify = text => text.toLowerCase().replace(/['’.]/g, '');  // so "st pauls" finds "St Paul's"
+  const searchText = new Map(sorted.map(s => [s.id, simplify([s.name, s.location, s.postcode].join(' '))]));
+  let active = -1;
 
-  select.addEventListener('change', () => switchToProperties(select.value));
+  const options = () => [...list.querySelectorAll('.picker-option')];
+  function close() {{
+    list.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }}
+  function setActive(i) {{
+    active = i;
+    options().forEach((o, n) => o.setAttribute('aria-selected', n === i));
+    const option = options()[i];
+    if (option) {{ option.scrollIntoView({{ block: 'nearest' }}); input.setAttribute('aria-activedescendant', option.id); }}
+  }}
+  function show(query) {{
+    const words = simplify(query).split(/\\s+/).filter(Boolean);
+    const nameStarts = s => simplify(s.name).startsWith(words.join(' '));
+    const found = sorted.filter(s => words.every(w => searchText.get(s.id).includes(w)));
+    const closeness = s => simplify(s.name) === words.join(' ') ? 0 : nameStarts(s) ? 1 : 2;
+    if (words.length) found.sort((a, b) => closeness(a) - closeness(b));
+    list.innerHTML = found.slice(0, MAX_OPTIONS).map(s => `<div class="picker-option" role="option" id="pick-${{s.id}}" data-id="${{s.id}}" aria-selected="false">${{esc(s.name)}}<small>${{s.private ? 'Private' : s.rank ? '#' + s.rank : 'Unranked'}} &bull; ${{esc(s.location)}} &bull; ${{esc(s.postcode)}}</small></div>`).join('')
+      + (found.length > MAX_OPTIONS ? '<div class="data-note">Type more to narrow ' + found.length.toLocaleString('en-GB') + ' schools</div>' : '')
+      || '<div class="data-note">No matching schools</div>';
+    list.hidden = false;
+    list.scrollTop = 0;
+    input.setAttribute('aria-expanded', 'true');
+    active = -1;
+  }}
+  function pick(id) {{
+    close();
+    input.blur();
+    switchToProperties(id);
+  }}
 
-  // Mobile filter toggle
-  document.getElementById('mobile-filter-toggle').addEventListener('click', function() {{
-    const panel = document.querySelector('.props-panel');
-    panel.classList.toggle('filters-open');
-    this.textContent = panel.classList.contains('filters-open') ? 'Hide Filters & Details' : 'Show Filters & Details';
-    setTimeout(() => {{ if (propsMap) propsMap.invalidateSize(); }}, 100);
+  input.addEventListener('focus', () => {{ input.select(); show(''); }});
+  input.addEventListener('input', () => show(input.value));
+  input.addEventListener('blur', () => {{
+    close();
+    const school = findSchool(currentSchool);
+    if (school) input.value = pickerLabel(school);  // drop an unfinished search
   }});
+  input.addEventListener('keydown', e => {{
+    const n = options().length;
+    if (e.key === 'ArrowDown' && n) {{ e.preventDefault(); setActive((active + 1) % n); }}
+    else if (e.key === 'ArrowUp' && n) {{ e.preventDefault(); setActive((active - 1 + n) % n); }}
+    else if (e.key === 'Enter' && n && !list.hidden) pick(options()[Math.max(active, 0)].dataset.id);
+    else if (e.key === 'Escape') input.blur();
+  }});
+  list.addEventListener('mousedown', e => e.preventDefault());  // keep focus until the click lands
+  list.addEventListener('click', e => {{
+    const option = e.target.closest('.picker-option');
+    if (option) pick(option.dataset.id);
+  }});
+}}
+
+function initPropsPage() {{
+  initSchoolPicker();
+
+  // Phone buttons: open one panel at a time
+  const panel = document.querySelector('.props-panel');
+  const buttons = [...document.querySelectorAll('[data-panel]')];
+  buttons.forEach(btn => btn.addEventListener('click', () => {{
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    buttons.forEach(b => {{
+      const show = b === btn && open;
+      b.setAttribute('aria-expanded', show);
+      panel.classList.toggle(b.dataset.panel, show);
+    }});
+  }}));
 
   // Filter listeners
   ['filter-min-price','filter-max-price','filter-beds','filter-type','sort-by'].forEach(id => {{
@@ -1043,6 +1249,8 @@ async function renderSchoolProperties(id) {{
 
   // Ensure map exists
   if (!propsMap) initPropsMap();
+
+  document.getElementById('school-summary').innerHTML = schoolSummary(school);
 
   // School detail card
   const card = document.getElementById('school-detail-card');
@@ -1257,8 +1465,13 @@ document.addEventListener('DOMContentLoaded', () => {{
     const filters = readMapFilters();
     remember('mapFilters', filters);
     document.getElementById('filter-gcse-val').textContent = filters['filter-gcse'] + '%';
-    resetButton.hidden = JSON.stringify(filters) === JSON.stringify(DEFAULT_FILTERS);
+    const changed = MAP_FILTERS.filter(id => filters[id] !== DEFAULT_FILTERS[id]).length;
+    resetButton.hidden = !changed;
+    const filtersButton = document.getElementById('open-filters');
+    filtersButton.textContent = changed ? 'Filters (' + changed + ')' : 'Filters';
+    filtersButton.classList.toggle('filters-on', changed > 0);
     updateMapMarkers();
+    document.getElementById('close-filters').textContent = 'Done (' + applyFilters(SCHOOLS).length.toLocaleString('en-GB') + ' schools match)';
     updateSidebarFromMap();
   }}
   MAP_FILTERS.forEach(id => {{
